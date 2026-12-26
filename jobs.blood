@@ -1,0 +1,21 @@
+namespace app
+
+priv fn schedules() -> Vec<Schedule> {
+    [
+        Schedule { name:"prune_jobs",interval:86400,spec:JobSpec { worker:"prune",queue:"maintenance",key:"completed" } },
+        Schedule { name:"prune_writes",interval:3600,spec:JobSpec { worker:"prune_writes",queue:"maintenance",key:"expired" } },
+    ]
+}
+
+priv fn perform_job(job: Job, now: i64) needs { sql.Db } fails { sql.Error } {
+    if job.worker == "prune" {
+        let cutoff = now - 604800
+        let _ = sql"DELETE FROM rain_jobs WHERE state IN ('completed','cancelled') AND updated_at<$cutoff".exec()?
+        return
+    }
+    if job.worker == "prune_writes" {
+        let _ = prune_writes(now)?
+        return
+    }
+    fail sql.Error.Usage
+}

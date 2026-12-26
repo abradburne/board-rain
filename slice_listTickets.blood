@@ -1,0 +1,13 @@
+// Rain vertical slice for GET /workspaces/{id}/tickets (listTickets)
+namespace app
+
+priv fn allow_listTickets(user: Principal, _req: http.Request, id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    is_workspace_member(id, user.id)?
+}
+
+priv fn handle_listTickets(_user: Principal, req: http.Request, id: i64) -> http.Response needs { Authorized, Cookies, Trace, sql.Db, Live, std.sys.Clock } fails { sql.Error } {
+    if !require_authorized_workspace_member(id)? { return forbidden() }
+    let q = IssueQuery {}
+    q.eq_workspace_id(id)
+    q.collection(req, collection_op_listTickets())?
+}

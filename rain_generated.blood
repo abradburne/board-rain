@@ -1,0 +1,1514 @@
+// rain 0.0.2 [{"op":"create","name":"Workspace","fields":["name:string","owner_id:integer"]},{"op":"create","name":"Membership","fields":["workspace_id:Workspace","account_id:integer","role:string"]},{"op":"unique","name":"Membership","fields":["workspace_id","account_id"]},{"op":"index","name":"Membership","fields":["account_id","workspace_id"]},{"op":"create","name":"Issue","fields":["workspace_id:Workspace","author_id:integer","title:string","body:string","status:string"]},{"op":"index","name":"Issue","fields":["workspace_id","id"]},{"op":"create","name":"Comment","fields":["issue_id:Issue","author_id:integer","body:string"]},{"op":"index","name":"Comment","fields":["issue_id","id"]}]
+namespace app
+
+priv const MODEL_COUNT: u64 = 8
+
+priv fn migrations() -> Vec<sql.Migration> needs { sql.Db } {
+    if sql.Db.dialect() is .Postgres {
+        return [
+            sql.Migration { version: 1, name: "create_workspaces", up: r#"CREATE TABLE "workspaces" (id BIGSERIAL PRIMARY KEY, "name" TEXT NOT NULL, "owner_id" BIGINT NOT NULL)"# },
+            sql.Migration { version: 2, name: "create_memberships", up: r#"CREATE TABLE "memberships" (id BIGSERIAL PRIMARY KEY, "workspace_id" BIGINT NOT NULL REFERENCES "workspaces"(id) ON DELETE RESTRICT, "account_id" BIGINT NOT NULL, "role" TEXT NOT NULL); CREATE INDEX "rain_2_workspace_id" ON "memberships" ("workspace_id")"# },
+            sql.Migration { version: 3, name: "unique_memberships", up: r#"CREATE UNIQUE INDEX "rain_unique_3" ON "memberships" ("workspace_id", "account_id")"# },
+            sql.Migration { version: 4, name: "index_memberships", up: r#"CREATE INDEX "rain_index_4" ON "memberships" ("account_id", "workspace_id")"# },
+            sql.Migration { version: 5, name: "create_issues", up: r#"CREATE TABLE "issues" (id BIGSERIAL PRIMARY KEY, "workspace_id" BIGINT NOT NULL REFERENCES "workspaces"(id) ON DELETE RESTRICT, "author_id" BIGINT NOT NULL, "title" TEXT NOT NULL, "body" TEXT NOT NULL, "status" TEXT NOT NULL); CREATE INDEX "rain_5_workspace_id" ON "issues" ("workspace_id")"# },
+            sql.Migration { version: 6, name: "index_issues", up: r#"CREATE INDEX "rain_index_6" ON "issues" ("workspace_id", "id")"# },
+            sql.Migration { version: 7, name: "create_comments", up: r#"CREATE TABLE "comments" (id BIGSERIAL PRIMARY KEY, "issue_id" BIGINT NOT NULL REFERENCES "issues"(id) ON DELETE RESTRICT, "author_id" BIGINT NOT NULL, "body" TEXT NOT NULL); CREATE INDEX "rain_7_issue_id" ON "comments" ("issue_id")"# },
+            sql.Migration { version: 8, name: "index_comments", up: r#"CREATE INDEX "rain_index_8" ON "comments" ("issue_id", "id")"# },
+        ]
+    }
+    [
+        sql.Migration { version: 1, name: "create_workspaces", up: "CREATE TABLE [workspaces] (id INTEGER PRIMARY KEY AUTOINCREMENT, [name] TEXT NOT NULL, [owner_id] INTEGER NOT NULL)" },
+        sql.Migration { version: 2, name: "create_memberships", up: "CREATE TABLE [memberships] (id INTEGER PRIMARY KEY AUTOINCREMENT, [workspace_id] INTEGER NOT NULL REFERENCES [workspaces](id) ON DELETE RESTRICT, [account_id] INTEGER NOT NULL, [role] TEXT NOT NULL); CREATE INDEX [rain_2_workspace_id] ON [memberships] ([workspace_id])" },
+        sql.Migration { version: 3, name: "unique_memberships", up: "CREATE UNIQUE INDEX [rain_unique_3] ON [memberships] ([workspace_id], [account_id])" },
+        sql.Migration { version: 4, name: "index_memberships", up: "CREATE INDEX [rain_index_4] ON [memberships] ([account_id], [workspace_id])" },
+        sql.Migration { version: 5, name: "create_issues", up: "CREATE TABLE [issues] (id INTEGER PRIMARY KEY AUTOINCREMENT, [workspace_id] INTEGER NOT NULL REFERENCES [workspaces](id) ON DELETE RESTRICT, [author_id] INTEGER NOT NULL, [title] TEXT NOT NULL, [body] TEXT NOT NULL, [status] TEXT NOT NULL); CREATE INDEX [rain_5_workspace_id] ON [issues] ([workspace_id])" },
+        sql.Migration { version: 6, name: "index_issues", up: "CREATE INDEX [rain_index_6] ON [issues] ([workspace_id], [id])" },
+        sql.Migration { version: 7, name: "create_comments", up: "CREATE TABLE [comments] (id INTEGER PRIMARY KEY AUTOINCREMENT, [issue_id] INTEGER NOT NULL REFERENCES [issues](id) ON DELETE RESTRICT, [author_id] INTEGER NOT NULL, [body] TEXT NOT NULL); CREATE INDEX [rain_7_issue_id] ON [comments] ([issue_id])" },
+        sql.Migration { version: 8, name: "index_comments", up: "CREATE INDEX [rain_index_8] ON [comments] ([issue_id], [id])" },
+    ]
+}
+
+@derive(sql.Row)
+priv struct RainVersion {
+    version: i64,
+    name: str,
+    checksum: str,
+}
+
+priv fn applied_count() -> u64 needs { sql.Db } fails { sql.Error } {
+    if sql.Db.dialect() is .Postgres {
+        if sql"SELECT count(*) FROM information_schema.tables WHERE table_schema=current_schema() AND table_name='schema_migrations'".scalar<i64>()? == 0 { return 0 }
+    } else if sql"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='schema_migrations'".scalar<i64>()? == 0 { return 0 }
+    let rows = sql"SELECT version, name, checksum FROM schema_migrations ORDER BY version".query_as<RainVersion>()?
+    let steps = migrations()
+    for i in 0..rows.len() {
+        if i >= steps.len() || rows[i].version != steps[i].version || rows[i].name != steps[i].name || rows[i].checksum != sql.Migration.checksum(steps[i].up) {
+            fail sql.Error.MigrationMismatch { version: rows[i].version }
+        }
+    }
+    rows.len()
+}
+
+priv fn infrastructure(ddl: str) needs { sql.Db } fails { sql.Error } {
+    if sql.Db.dialect() is .Postgres {
+        sql.exec_script(ddl.replace("INTEGER PRIMARY KEY AUTOINCREMENT","BIGSERIAL PRIMARY KEY").replace(" INTEGER"," BIGINT"))?
+    } else { sql.exec_script(ddl)? }
+}
+
+priv fn migrate() needs { sql.Db } fails { sql.Error } {
+    let _ = applied_count()?
+    let _ = sql.migrate(migrations())?
+    job_schema()?
+}
+
+priv fn endpoints() -> Vec<http.Endpoint> {
+    [http.get_route("/"), http.get_route("/openapi.json"),
+        http.get_route("/workspaces"), http.post_route("/workspaces"),
+        http.get_route("/workspaces/{id}"), http.put_route("/workspaces/{id}"), http.delete_route("/workspaces/{id}"),
+        http.get_route("/memberships"), http.post_route("/memberships"),
+        http.get_route("/memberships/{id}"), http.put_route("/memberships/{id}"), http.delete_route("/memberships/{id}"),
+        http.get_route("/issues"), http.post_route("/issues"),
+        http.get_route("/issues/{id}"), http.put_route("/issues/{id}"), http.delete_route("/issues/{id}"),
+        http.get_route("/comments"), http.post_route("/comments"),
+        http.get_route("/comments/{id}"), http.put_route("/comments/{id}"), http.delete_route("/comments/{id}"),
+        http.get_route("/workspaces/{id}/memberships"), http.get_route("/memberships/{id}/relationships/workspace_id"),
+        http.get_route("/workspaces/{id}/issues"), http.get_route("/issues/{id}/relationships/workspace_id"),
+        http.get_route("/issues/{id}/comments"), http.get_route("/comments/{id}/relationships/issue_id"),
+    ]
+}
+
+priv fn dispatch(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let route = req.route_id()
+    if route >= 2 && route < 7 { return handle_workspaces(req, route - 2)? }
+    if route >= 7 && route < 12 { return handle_memberships(req, route - 7)? }
+    if route >= 12 && route < 17 { return handle_issues(req, route - 12)? }
+    if route >= 17 && route < 22 { return handle_comments(req, route - 17)? }
+    if route == 22 { return handle_memberships_by_workspace_id(req)? }
+    if route == 23 { return handle_parent_memberships_workspace_id(req)? }
+    if route == 24 { return handle_issues_by_workspace_id(req)? }
+    if route == 25 { return handle_parent_issues_workspace_id(req)? }
+    if route == 26 { return handle_comments_by_issue_id(req)? }
+    if route == 27 { return handle_parent_comments_issue_id(req)? }
+    missing()
+}
+
+priv fn index_page() -> str { r##"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Rain / Resources</title><style>body{margin:10vh auto;padding:0 6vw;max-width:780px;background:#0b1220;color:#ebf4ff;font:17px system-ui}header,article{display:flex;align-items:center;justify-content:space-between;gap:1em;flex-wrap:wrap;border-bottom:1px solid #293547;padding:24px 0}b{font-size:25px}i,a{color:#72dbfb}a{text-underline-offset:5px}h1{font-size:clamp(46px,8vw,78px);letter-spacing:-.06em;margin:1em 0 .2em}code,p{color:#abbdd4;line-height:1.7;overflow-wrap:anywhere}code{font-size:14px}</style><header><b><i>///</i> Rain</b><a href="/openapi.json">OpenAPI ↗</a></header><h1>Resources</h1><p>Local development · SQLite</p><article><a href="/workspaces">/workspaces ↗</a><code>name:string, owner_id:integer</code></article><article><a href="/memberships">/memberships ↗</a><code>workspace_id:Workspace, account_id:integer, role:string</code></article><article><a href="/issues">/issues ↗</a><code>workspace_id:Workspace, author_id:integer, title:string, body:string, status:string</code></article><article><a href="/comments">/comments ↗</a><code>issue_id:Issue, author_id:integer, body:string</code></article></html>"## }
+priv fn contract() -> str { r##"{"openapi":"3.1.0","info":{"title":"Rain","version":"0.0.2"},"paths":{"/workspaces":{"get":{"operationId":"listWorkspace","x-rain-collection":true,"parameters":[{"in":"query","name":"size","schema":{"type":"integer","minimum":1,"maximum":100,"default":25}},{"in":"query","name":"page","schema":{"type":"integer","minimum":1,"maximum":1000000}},{"in":"query","name":"before","schema":{"type":"integer","minimum":1}},{"in":"query","name":"after","schema":{"type":"integer","minimum":1}},{"in":"query","name":"eq_name","schema":{"type":"string"}},{"in":"query","name":"contains_name","schema":{"type":"string"}},{"in":"query","name":"eq_owner_id","schema":{"type":"integer"}},{"in":"query","name":"lt_owner_id","schema":{"type":"integer"}},{"in":"query","name":"gt_owner_id","schema":{"type":"integer"}},{"in":"query","name":"eq_id","schema":{"type":"integer"}},{"in":"query","name":"lt_id","schema":{"type":"integer"}},{"in":"query","name":"gt_id","schema":{"type":"integer"}},{"in":"query","name":"sort","schema":{"type":"string","enum":["name","-name","owner_id","-owner_id","id","-id"],"default":"id"}}],"responses":{"400":{"description":"Invalid collection query"},"200":{"description":"Collection","content":{"application/json":{"schema":{"type":"object","required":["items","meta"],"properties":{"items":{"type":"array","items":{"type":"object","required":["id","name","owner_id"],"properties":{"id":{"type":"integer"},"name":{"type":"string"},"owner_id":{"type":"integer"}}}},"meta":{"type":"object","required":["size","sort","previous","next","page","total","pages","base"],"properties":{"size":{"type":"integer"},"sort":{"type":"string"},"previous":{"type":"string"},"next":{"type":"string"},"page":{"type":"integer"},"total":{"type":"integer"},"pages":{"type":"integer"},"base":{"type":"string"}}}}}}}}}},"post":{"operationId":"createWorkspace","requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["name","owner_id"],"properties":{"name":{"type":"string"},"owner_id":{"type":"integer"}}},"example":{"name":"Rain","owner_id":42}}}},"responses":{"201":{"description":"Record","content":{"application/json":{"schema":{"type":"object","required":["id","name","owner_id"],"properties":{"id":{"type":"integer"},"name":{"type":"string"},"owner_id":{"type":"integer"}}}}}},"409":{"description":"Constraint conflict"},"400":{"description":"Invalid input"}}}},"/workspaces/{id}":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer","minimum":1}}],"get":{"operationId":"getWorkspace","responses":{"200":{"description":"Record","content":{"application/json":{"schema":{"type":"object","required":["id","name","owner_id"],"properties":{"id":{"type":"integer"},"name":{"type":"string"},"owner_id":{"type":"integer"}}}}}},"409":{"description":"Constraint conflict"},"404":{"description":"Missing"}}},"put":{"operationId":"replaceWorkspace","requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["name","owner_id"],"properties":{"name":{"type":"string"},"owner_id":{"type":"integer"}}},"example":{"name":"Rain","owner_id":42}}}},"responses":{"200":{"description":"Record","content":{"application/json":{"schema":{"type":"object","required":["id","name","owner_id"],"properties":{"id":{"type":"integer"},"name":{"type":"string"},"owner_id":{"type":"integer"}}}}}},"400":{"description":"Invalid input"},"409":{"description":"Constraint conflict"},"404":{"description":"Missing"}}},"delete":{"operationId":"deleteWorkspace","responses":{"204":{"description":"Deleted"},"409":{"description":"Constraint conflict"},"404":{"description":"Missing"}}}},"/memberships":{"get":{"operationId":"listMembership","x-rain-collection":true,"parameters":[{"in":"query","name":"size","schema":{"type":"integer","minimum":1,"maximum":100,"default":25}},{"in":"query","name":"page","schema":{"type":"integer","minimum":1,"maximum":1000000}},{"in":"query","name":"before","schema":{"type":"integer","minimum":1}},{"in":"query","name":"after","schema":{"type":"integer","minimum":1}},{"in":"query","name":"eq_workspace_id","schema":{"type":"integer"}},{"in":"query","name":"lt_workspace_id","schema":{"type":"integer"}},{"in":"query","name":"gt_workspace_id","schema":{"type":"integer"}},{"in":"query","name":"eq_account_id","schema":{"type":"integer"}},{"in":"query","name":"lt_account_id","schema":{"type":"integer"}},{"in":"query","name":"gt_account_id","schema":{"type":"integer"}},{"in":"query","name":"eq_role","schema":{"type":"string"}},{"in":"query","name":"contains_role","schema":{"type":"string"}},{"in":"query","name":"eq_id","schema":{"type":"integer"}},{"in":"query","name":"lt_id","schema":{"type":"integer"}},{"in":"query","name":"gt_id","schema":{"type":"integer"}},{"in":"query","name":"sort","schema":{"type":"string","enum":["workspace_id","-workspace_id","account_id","-account_id","role","-role","id","-id"],"default":"id"}}],"responses":{"400":{"description":"Invalid collection query"},"200":{"description":"Collection","content":{"application/json":{"schema":{"type":"object","required":["items","meta"],"properties":{"items":{"type":"array","items":{"type":"object","required":["id","workspace_id","account_id","role"],"properties":{"id":{"type":"integer"},"workspace_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Workspace"},"account_id":{"type":"integer"},"role":{"type":"string"}}}},"meta":{"type":"object","required":["size","sort","previous","next","page","total","pages","base"],"properties":{"size":{"type":"integer"},"sort":{"type":"string"},"previous":{"type":"string"},"next":{"type":"string"},"page":{"type":"integer"},"total":{"type":"integer"},"pages":{"type":"integer"},"base":{"type":"string"}}}}}}}}}},"post":{"operationId":"createMembership","requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["workspace_id","account_id","role"],"properties":{"workspace_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Workspace"},"account_id":{"type":"integer"},"role":{"type":"string"}}},"example":{"workspace_id":1,"account_id":42,"role":"Rain"}}}},"responses":{"201":{"description":"Record","content":{"application/json":{"schema":{"type":"object","required":["id","workspace_id","account_id","role"],"properties":{"id":{"type":"integer"},"workspace_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Workspace"},"account_id":{"type":"integer"},"role":{"type":"string"}}}}}},"409":{"description":"Constraint conflict"},"400":{"description":"Invalid input"}}}},"/memberships/{id}":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer","minimum":1}}],"get":{"operationId":"getMembership","responses":{"200":{"description":"Record","content":{"application/json":{"schema":{"type":"object","required":["id","workspace_id","account_id","role"],"properties":{"id":{"type":"integer"},"workspace_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Workspace"},"account_id":{"type":"integer"},"role":{"type":"string"}}}}}},"409":{"description":"Constraint conflict"},"404":{"description":"Missing"}}},"put":{"operationId":"replaceMembership","requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["workspace_id","account_id","role"],"properties":{"workspace_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Workspace"},"account_id":{"type":"integer"},"role":{"type":"string"}}},"example":{"workspace_id":1,"account_id":42,"role":"Rain"}}}},"responses":{"200":{"description":"Record","content":{"application/json":{"schema":{"type":"object","required":["id","workspace_id","account_id","role"],"properties":{"id":{"type":"integer"},"workspace_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Workspace"},"account_id":{"type":"integer"},"role":{"type":"string"}}}}}},"400":{"description":"Invalid input"},"409":{"description":"Constraint conflict"},"404":{"description":"Missing"}}},"delete":{"operationId":"deleteMembership","responses":{"204":{"description":"Deleted"},"409":{"description":"Constraint conflict"},"404":{"description":"Missing"}}}},"/issues":{"get":{"operationId":"listIssue","x-rain-collection":true,"parameters":[{"in":"query","name":"size","schema":{"type":"integer","minimum":1,"maximum":100,"default":25}},{"in":"query","name":"page","schema":{"type":"integer","minimum":1,"maximum":1000000}},{"in":"query","name":"before","schema":{"type":"integer","minimum":1}},{"in":"query","name":"after","schema":{"type":"integer","minimum":1}},{"in":"query","name":"eq_workspace_id","schema":{"type":"integer"}},{"in":"query","name":"lt_workspace_id","schema":{"type":"integer"}},{"in":"query","name":"gt_workspace_id","schema":{"type":"integer"}},{"in":"query","name":"eq_author_id","schema":{"type":"integer"}},{"in":"query","name":"lt_author_id","schema":{"type":"integer"}},{"in":"query","name":"gt_author_id","schema":{"type":"integer"}},{"in":"query","name":"eq_title","schema":{"type":"string"}},{"in":"query","name":"contains_title","schema":{"type":"string"}},{"in":"query","name":"eq_body","schema":{"type":"string"}},{"in":"query","name":"contains_body","schema":{"type":"string"}},{"in":"query","name":"eq_status","schema":{"type":"string"}},{"in":"query","name":"contains_status","schema":{"type":"string"}},{"in":"query","name":"eq_id","schema":{"type":"integer"}},{"in":"query","name":"lt_id","schema":{"type":"integer"}},{"in":"query","name":"gt_id","schema":{"type":"integer"}},{"in":"query","name":"sort","schema":{"type":"string","enum":["workspace_id","-workspace_id","author_id","-author_id","title","-title","body","-body","status","-status","id","-id"],"default":"id"}}],"responses":{"400":{"description":"Invalid collection query"},"200":{"description":"Collection","content":{"application/json":{"schema":{"type":"object","required":["items","meta"],"properties":{"items":{"type":"array","items":{"type":"object","required":["id","workspace_id","author_id","title","body","status"],"properties":{"id":{"type":"integer"},"workspace_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Workspace"},"author_id":{"type":"integer"},"title":{"type":"string"},"body":{"type":"string"},"status":{"type":"string"}}}},"meta":{"type":"object","required":["size","sort","previous","next","page","total","pages","base"],"properties":{"size":{"type":"integer"},"sort":{"type":"string"},"previous":{"type":"string"},"next":{"type":"string"},"page":{"type":"integer"},"total":{"type":"integer"},"pages":{"type":"integer"},"base":{"type":"string"}}}}}}}}}},"post":{"operationId":"createIssue","requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["workspace_id","author_id","title","body","status"],"properties":{"workspace_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Workspace"},"author_id":{"type":"integer"},"title":{"type":"string"},"body":{"type":"string"},"status":{"type":"string"}}},"example":{"workspace_id":1,"author_id":42,"title":"Rain","body":"Rain","status":"Rain"}}}},"responses":{"201":{"description":"Record","content":{"application/json":{"schema":{"type":"object","required":["id","workspace_id","author_id","title","body","status"],"properties":{"id":{"type":"integer"},"workspace_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Workspace"},"author_id":{"type":"integer"},"title":{"type":"string"},"body":{"type":"string"},"status":{"type":"string"}}}}}},"409":{"description":"Constraint conflict"},"400":{"description":"Invalid input"}}}},"/issues/{id}":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer","minimum":1}}],"get":{"operationId":"getIssue","responses":{"200":{"description":"Record","content":{"application/json":{"schema":{"type":"object","required":["id","workspace_id","author_id","title","body","status"],"properties":{"id":{"type":"integer"},"workspace_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Workspace"},"author_id":{"type":"integer"},"title":{"type":"string"},"body":{"type":"string"},"status":{"type":"string"}}}}}},"409":{"description":"Constraint conflict"},"404":{"description":"Missing"}}},"put":{"operationId":"replaceIssue","requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["workspace_id","author_id","title","body","status"],"properties":{"workspace_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Workspace"},"author_id":{"type":"integer"},"title":{"type":"string"},"body":{"type":"string"},"status":{"type":"string"}}},"example":{"workspace_id":1,"author_id":42,"title":"Rain","body":"Rain","status":"Rain"}}}},"responses":{"200":{"description":"Record","content":{"application/json":{"schema":{"type":"object","required":["id","workspace_id","author_id","title","body","status"],"properties":{"id":{"type":"integer"},"workspace_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Workspace"},"author_id":{"type":"integer"},"title":{"type":"string"},"body":{"type":"string"},"status":{"type":"string"}}}}}},"400":{"description":"Invalid input"},"409":{"description":"Constraint conflict"},"404":{"description":"Missing"}}},"delete":{"operationId":"deleteIssue","responses":{"204":{"description":"Deleted"},"409":{"description":"Constraint conflict"},"404":{"description":"Missing"}}}},"/comments":{"get":{"operationId":"listComment","x-rain-collection":true,"parameters":[{"in":"query","name":"size","schema":{"type":"integer","minimum":1,"maximum":100,"default":25}},{"in":"query","name":"page","schema":{"type":"integer","minimum":1,"maximum":1000000}},{"in":"query","name":"before","schema":{"type":"integer","minimum":1}},{"in":"query","name":"after","schema":{"type":"integer","minimum":1}},{"in":"query","name":"eq_issue_id","schema":{"type":"integer"}},{"in":"query","name":"lt_issue_id","schema":{"type":"integer"}},{"in":"query","name":"gt_issue_id","schema":{"type":"integer"}},{"in":"query","name":"eq_author_id","schema":{"type":"integer"}},{"in":"query","name":"lt_author_id","schema":{"type":"integer"}},{"in":"query","name":"gt_author_id","schema":{"type":"integer"}},{"in":"query","name":"eq_body","schema":{"type":"string"}},{"in":"query","name":"contains_body","schema":{"type":"string"}},{"in":"query","name":"eq_id","schema":{"type":"integer"}},{"in":"query","name":"lt_id","schema":{"type":"integer"}},{"in":"query","name":"gt_id","schema":{"type":"integer"}},{"in":"query","name":"sort","schema":{"type":"string","enum":["issue_id","-issue_id","author_id","-author_id","body","-body","id","-id"],"default":"id"}}],"responses":{"400":{"description":"Invalid collection query"},"200":{"description":"Collection","content":{"application/json":{"schema":{"type":"object","required":["items","meta"],"properties":{"items":{"type":"array","items":{"type":"object","required":["id","issue_id","author_id","body"],"properties":{"id":{"type":"integer"},"issue_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Issue"},"author_id":{"type":"integer"},"body":{"type":"string"}}}},"meta":{"type":"object","required":["size","sort","previous","next","page","total","pages","base"],"properties":{"size":{"type":"integer"},"sort":{"type":"string"},"previous":{"type":"string"},"next":{"type":"string"},"page":{"type":"integer"},"total":{"type":"integer"},"pages":{"type":"integer"},"base":{"type":"string"}}}}}}}}}},"post":{"operationId":"createComment","requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["issue_id","author_id","body"],"properties":{"issue_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Issue"},"author_id":{"type":"integer"},"body":{"type":"string"}}},"example":{"issue_id":1,"author_id":42,"body":"Rain"}}}},"responses":{"201":{"description":"Record","content":{"application/json":{"schema":{"type":"object","required":["id","issue_id","author_id","body"],"properties":{"id":{"type":"integer"},"issue_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Issue"},"author_id":{"type":"integer"},"body":{"type":"string"}}}}}},"409":{"description":"Constraint conflict"},"400":{"description":"Invalid input"}}}},"/comments/{id}":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer","minimum":1}}],"get":{"operationId":"getComment","responses":{"200":{"description":"Record","content":{"application/json":{"schema":{"type":"object","required":["id","issue_id","author_id","body"],"properties":{"id":{"type":"integer"},"issue_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Issue"},"author_id":{"type":"integer"},"body":{"type":"string"}}}}}},"409":{"description":"Constraint conflict"},"404":{"description":"Missing"}}},"put":{"operationId":"replaceComment","requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["issue_id","author_id","body"],"properties":{"issue_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Issue"},"author_id":{"type":"integer"},"body":{"type":"string"}}},"example":{"issue_id":1,"author_id":42,"body":"Rain"}}}},"responses":{"200":{"description":"Record","content":{"application/json":{"schema":{"type":"object","required":["id","issue_id","author_id","body"],"properties":{"id":{"type":"integer"},"issue_id":{"type":"integer","minimum":1,"x-rain-belongs-to":"Issue"},"author_id":{"type":"integer"},"body":{"type":"string"}}}}}},"400":{"description":"Invalid input"},"409":{"description":"Constraint conflict"},"404":{"description":"Missing"}}},"delete":{"operationId":"deleteComment","responses":{"204":{"description":"Deleted"},"409":{"description":"Constraint conflict"},"404":{"description":"Missing"}}}},"/memberships/{id}/relationships/workspace_id":{"get":{"operationId":"parent_memberships_workspace_id","parameters":[{"in":"path","name":"id","required":true,"schema":{"type":"integer","minimum":1}}],"responses":{"200":{"description":"Related parent","content":{"application/json":{"schema":{"$ref":"#/paths/~1workspaces/get/responses/200/content/application~1json/schema/properties/items/items"}}}},"404":{"description":"Record missing"}}}},"/workspaces/{id}/memberships":{"get":{"operationId":"memberships_by_workspace_id","x-rain-collection":true,"parameters":[{"in":"query","name":"size","schema":{"type":"integer","minimum":1,"maximum":100,"default":25}},{"in":"query","name":"page","schema":{"type":"integer","minimum":1,"maximum":1000000}},{"in":"query","name":"before","schema":{"type":"integer","minimum":1}},{"in":"query","name":"after","schema":{"type":"integer","minimum":1}},{"in":"query","name":"eq_workspace_id","schema":{"type":"integer"}},{"in":"query","name":"lt_workspace_id","schema":{"type":"integer"}},{"in":"query","name":"gt_workspace_id","schema":{"type":"integer"}},{"in":"query","name":"eq_account_id","schema":{"type":"integer"}},{"in":"query","name":"lt_account_id","schema":{"type":"integer"}},{"in":"query","name":"gt_account_id","schema":{"type":"integer"}},{"in":"query","name":"eq_role","schema":{"type":"string"}},{"in":"query","name":"contains_role","schema":{"type":"string"}},{"in":"query","name":"eq_id","schema":{"type":"integer"}},{"in":"query","name":"lt_id","schema":{"type":"integer"}},{"in":"query","name":"gt_id","schema":{"type":"integer"}},{"in":"query","name":"sort","schema":{"type":"string","enum":["workspace_id","-workspace_id","account_id","-account_id","role","-role","id","-id"],"default":"id"}},{"in":"path","name":"id","required":true,"schema":{"type":"integer","minimum":1}}],"responses":{"400":{"description":"Invalid collection query"},"200":{"description":"Related collection","content":{"application/json":{"schema":{"$ref":"#/paths/~1memberships/get/responses/200/content/application~1json/schema"}}}},"404":{"description":"Parent missing"}}}},"/issues/{id}/relationships/workspace_id":{"get":{"operationId":"parent_issues_workspace_id","parameters":[{"in":"path","name":"id","required":true,"schema":{"type":"integer","minimum":1}}],"responses":{"200":{"description":"Related parent","content":{"application/json":{"schema":{"$ref":"#/paths/~1workspaces/get/responses/200/content/application~1json/schema/properties/items/items"}}}},"404":{"description":"Record missing"}}}},"/workspaces/{id}/issues":{"get":{"operationId":"issues_by_workspace_id","x-rain-collection":true,"parameters":[{"in":"query","name":"size","schema":{"type":"integer","minimum":1,"maximum":100,"default":25}},{"in":"query","name":"page","schema":{"type":"integer","minimum":1,"maximum":1000000}},{"in":"query","name":"before","schema":{"type":"integer","minimum":1}},{"in":"query","name":"after","schema":{"type":"integer","minimum":1}},{"in":"query","name":"eq_workspace_id","schema":{"type":"integer"}},{"in":"query","name":"lt_workspace_id","schema":{"type":"integer"}},{"in":"query","name":"gt_workspace_id","schema":{"type":"integer"}},{"in":"query","name":"eq_author_id","schema":{"type":"integer"}},{"in":"query","name":"lt_author_id","schema":{"type":"integer"}},{"in":"query","name":"gt_author_id","schema":{"type":"integer"}},{"in":"query","name":"eq_title","schema":{"type":"string"}},{"in":"query","name":"contains_title","schema":{"type":"string"}},{"in":"query","name":"eq_body","schema":{"type":"string"}},{"in":"query","name":"contains_body","schema":{"type":"string"}},{"in":"query","name":"eq_status","schema":{"type":"string"}},{"in":"query","name":"contains_status","schema":{"type":"string"}},{"in":"query","name":"eq_id","schema":{"type":"integer"}},{"in":"query","name":"lt_id","schema":{"type":"integer"}},{"in":"query","name":"gt_id","schema":{"type":"integer"}},{"in":"query","name":"sort","schema":{"type":"string","enum":["workspace_id","-workspace_id","author_id","-author_id","title","-title","body","-body","status","-status","id","-id"],"default":"id"}},{"in":"path","name":"id","required":true,"schema":{"type":"integer","minimum":1}}],"responses":{"400":{"description":"Invalid collection query"},"200":{"description":"Related collection","content":{"application/json":{"schema":{"$ref":"#/paths/~1issues/get/responses/200/content/application~1json/schema"}}}},"404":{"description":"Parent missing"}}}},"/comments/{id}/relationships/issue_id":{"get":{"operationId":"parent_comments_issue_id","parameters":[{"in":"path","name":"id","required":true,"schema":{"type":"integer","minimum":1}}],"responses":{"200":{"description":"Related parent","content":{"application/json":{"schema":{"$ref":"#/paths/~1issues/get/responses/200/content/application~1json/schema/properties/items/items"}}}},"404":{"description":"Record missing"}}}},"/issues/{id}/comments":{"get":{"operationId":"comments_by_issue_id","x-rain-collection":true,"parameters":[{"in":"query","name":"size","schema":{"type":"integer","minimum":1,"maximum":100,"default":25}},{"in":"query","name":"page","schema":{"type":"integer","minimum":1,"maximum":1000000}},{"in":"query","name":"before","schema":{"type":"integer","minimum":1}},{"in":"query","name":"after","schema":{"type":"integer","minimum":1}},{"in":"query","name":"eq_issue_id","schema":{"type":"integer"}},{"in":"query","name":"lt_issue_id","schema":{"type":"integer"}},{"in":"query","name":"gt_issue_id","schema":{"type":"integer"}},{"in":"query","name":"eq_author_id","schema":{"type":"integer"}},{"in":"query","name":"lt_author_id","schema":{"type":"integer"}},{"in":"query","name":"gt_author_id","schema":{"type":"integer"}},{"in":"query","name":"eq_body","schema":{"type":"string"}},{"in":"query","name":"contains_body","schema":{"type":"string"}},{"in":"query","name":"eq_id","schema":{"type":"integer"}},{"in":"query","name":"lt_id","schema":{"type":"integer"}},{"in":"query","name":"gt_id","schema":{"type":"integer"}},{"in":"query","name":"sort","schema":{"type":"string","enum":["issue_id","-issue_id","author_id","-author_id","body","-body","id","-id"],"default":"id"}},{"in":"path","name":"id","required":true,"schema":{"type":"integer","minimum":1}}],"responses":{"400":{"description":"Invalid collection query"},"200":{"description":"Related collection","content":{"application/json":{"schema":{"$ref":"#/paths/~1comments/get/responses/200/content/application~1json/schema"}}}},"404":{"description":"Parent missing"}}}}}}"## }
+
+
+priv fn filters(terms: Vec<sql.Query>) -> sql.Query {
+    let q = sql.begin(terms.len(),32)
+    for i in 0..terms.len() {
+        q.lit(if i == 0 { " WHERE " } else { " AND " })
+        q.push_query(terms[i])
+    }
+    q.finish()
+}
+
+@derive(std.Json)
+pub struct FieldError { pub field: str, pub code: str }
+
+@derive(std.Json)
+pub struct Validation { pub errors: Vec<FieldError> = [] }
+
+pub fn Validation.require(mut v: Validation, field: str, valid: bool, code: str) {
+    if !valid { v.errors.push(FieldError { field: field.clone(), code: code.clone() }) }
+}
+
+pub fn Validation.length(mut v: Validation, field: str, value: str, min: u64, max: u64) {
+    if value.len() < min { v.require(field,false,"too_short") }
+    if value.len() > max { v.require(field,false,"too_long") }
+}
+
+@derive(std.Json)
+priv struct InvalidFields { code: str, message: str, errors: Vec<FieldError> }
+
+pub fn Validation.response(v: Validation) -> http.Response {
+    http.Response.json(422,InvalidFields { code: "validation", message: "Check the request fields", errors: v.errors.clone() })
+}
+
+
+
+@derive(std.Json)
+pub struct PageInfo {
+    pub size: i64 = 25,
+    pub sort: str = "id",
+    pub previous: str = "",
+    pub next: str = "",
+    pub page: i64 = 0,
+    pub total: i64 = -1,
+    pub pages: i64 = -1,
+    pub base: str = "",
+}
+
+pub struct Collection {
+    pub sort: str,
+    pub sorts: Vec<str>,
+    pub filters: Vec<str>,
+}
+
+priv struct CollectionInput {
+    info: PageInfo,
+    anchor: i64 = 0,
+    before: bool = false,
+    conditions: Vec<(str,str)> = [],
+    problem: str = "",
+}
+
+priv fn collection_pattern(value: str) -> str {
+    let escaped = value.replace("!","!!").replace("%","!%").replace("_","!_")
+    "%$escaped%"
+}
+
+priv fn collection_number(value: str) -> i64 {
+    let n = std.num.parse_i64(value) ?? return 0
+    if n < 1 || std.text.show(n) != value { return 0 }
+    n
+}
+
+priv fn collection_input(raw: str, policy: Collection) -> CollectionInput {
+    let input = CollectionInput { info: PageInfo { sort:policy.sort.clone() } }
+    if raw.len() > 4096 { input.problem = "query_too_long"; return input }
+    let seen: Vec<str> = []
+    let base = ""
+    if !raw.is_empty() {
+        for entry in raw.split("&") {
+            input.problem = "invalid_query"
+            let pair = std.text.split_once(entry,"=") ?? return input
+            let key = ""
+            let value = ""
+            std.enc.push_percent_decode_form(mut key,pair.before) ?? return input
+            std.enc.push_percent_decode_form(mut value,pair.after) ?? return input
+            if key.is_empty() || value.is_empty() || value.len() > 256 || value.contains("\0") { return input }
+            if seen.contains(key) { input.problem = "duplicate_parameter"; return input }
+            seen.push(key.clone())
+            if key == "size" {
+                input.info.size = collection_number(value)
+                if input.info.size < 1 || input.info.size > 100 { input.problem = "invalid_size"; return input }
+            } else if key == "page" {
+                input.info.page = collection_number(value)
+                if input.info.page < 1 || input.info.page > 1000000 { input.problem = "invalid_page"; return input }
+            } else if key == "before" || key == "after" {
+                input.before = key == "before"
+                input.anchor = collection_number(value)
+                if input.anchor == 0 { input.problem = "invalid_cursor"; return input }
+            } else if key == "sort" {
+                if !policy.sorts.contains(value) { input.problem = "invalid_sort"; return input }
+                input.info.sort = value.clone()
+            } else {
+                if !policy.filters.contains(key) { input.problem = "unknown_parameter"; return input }
+                input.conditions.push((key.clone(),value.clone()))
+                base.push("&$key=")
+                std.enc.push_percent(mut base,value,.Component)
+            }
+            input.problem = ""
+        }
+    }
+    if (seen.contains("before") && seen.contains("after")) || (input.anchor > 0 && input.info.page > 0) {
+        input.problem = "mixed_pagination"
+    }
+    if base.len() > 3950 { input.problem = "query_too_long" }
+    input.info.base = "?size=${input.info.size}&sort=${input.info.sort}$base"
+    input
+}
+
+priv fn PageInfo.links(mut info: PageInfo, first: i64, last: i64, more: bool, anchored: bool, backwards: bool) {
+    let url = info.base.clone()
+    if info.page > 0 {
+        info.pages = info.total / info.size
+        if info.total % info.size != 0 { info.pages += 1 }
+        if info.page > 1 { info.previous = "$url&page=${info.page-1}" }
+        if info.page < info.pages { info.next = "$url&page=${info.page+1}" }
+    } else {
+        if (if backwards { more } else { anchored }) { info.previous = "$url&before=$first" }
+        if (if backwards { anchored } else { more }) { info.next = "$url&after=$last" }
+    }
+}
+
+pub enum Change {
+    Empty,
+    ForWorkspace(DraftWorkspace),
+    ForMembership(DraftMembership),
+    ForIssue(DraftIssue),
+    ForComment(DraftComment),
+}
+pub fn WorkspaceQuery.order_name(mut q: WorkspaceQuery, descending: bool = false) { q.order = "name"; q.descending = descending }
+pub fn WorkspaceQuery.eq_name(mut q: WorkspaceQuery, value: str) { q.terms.push(sql"\"name\" = $value") }
+pub fn WorkspaceQuery.order_owner_id(mut q: WorkspaceQuery, descending: bool = false) { q.order = "owner_id"; q.descending = descending }
+pub fn WorkspaceQuery.eq_owner_id(mut q: WorkspaceQuery, value: i64) { q.terms.push(sql"\"owner_id\" = $value") }
+pub fn WorkspaceQuery.gt_owner_id(mut q: WorkspaceQuery, value: i64) { q.terms.push(sql"\"owner_id\" > $value") }
+pub fn WorkspaceQuery.lt_owner_id(mut q: WorkspaceQuery, value: i64) { q.terms.push(sql"\"owner_id\" < $value") }
+pub fn WorkspaceQuery.order_id(mut q: WorkspaceQuery, descending: bool = false) { q.order = "id"; q.descending = descending }
+pub fn WorkspaceQuery.eq_id(mut q: WorkspaceQuery, value: i64) { q.terms.push(sql"\"id\" = $value") }
+pub fn WorkspaceQuery.gt_id(mut q: WorkspaceQuery, value: i64) { q.terms.push(sql"\"id\" > $value") }
+pub fn WorkspaceQuery.lt_id(mut q: WorkspaceQuery, value: i64) { q.terms.push(sql"\"id\" < $value") }
+
+@derive(std.Json)
+pub struct WorkspacePage {
+    pub items: Vec<Workspace> = [],
+    pub meta: PageInfo = PageInfo {},
+}
+
+pub fn WorkspaceQuery.collect(q: WorkspaceQuery, raw: str, policy: Collection) -> Result<WorkspacePage,str>
+    needs { sql.Db } fails { sql.Error }
+{
+    let input = collection_input(raw,policy)
+    if !input.problem.is_empty() { return .Err(input.problem.clone()) }
+    let info = input.info.clone()
+    let query = q.clone()
+    let descending = info.sort.starts_with("-")
+    let order = if descending { info.sort[1..].clone() } else { info.sort.clone() }
+    let allowed: Vec<str> = ["name","owner_id","id"]
+    if !allowed.contains(order) { return .Err("invalid_sort") }
+    query.order = order.clone()
+    query.descending = descending != input.before
+    query.collection_order = true
+    for (key,value) in input.conditions {
+        match key {
+            "eq_name" => { let v = value.clone(); query.eq_name(v) },
+            "contains_name" => { let v = collection_pattern(value); query.filter(sql"lower(\"name\") LIKE lower($v) ESCAPE '!'") },
+            "eq_owner_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.eq_owner_id(v) },
+            "lt_owner_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.lt_owner_id(v) },
+            "gt_owner_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.gt_owner_id(v) },
+            "eq_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.eq_id(v) },
+            "lt_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.lt_id(v) },
+            "gt_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.gt_id(v) },
+            _ => return .Err("invalid_filter"),
+        }
+    }
+    if input.anchor > 0 {
+        let anchor = query.clone()
+        anchor.eq_id(input.anchor)
+        anchor.page(1)?
+        let .Some(row) = anchor.first()? else { return .Err("stale_cursor") }
+        let id = row.id
+        let op = if query.descending { sql.frag("<") } else { sql.frag(">") }
+        match order {
+            "id" => query.filter(sql"id $op $id"),
+            "name" => { let v = row.r#name.clone(); query.filter(sql"(\"name\",id) $op ($v,$id)") },
+            "owner_id" => { let v = row.r#owner_id; query.filter(sql"(\"owner_id\",id) $op ($v,$id)") },
+            _ => return .Err("invalid_sort"),
+        }
+    }
+    let offset: i64 = 0
+    if info.page > 0 {
+        info.total = query.count()?
+        offset = (info.page-1)*info.size
+    }
+    query.page(info.size+1,offset)?
+    let items = query.all()?
+    let more = items.len().to_i64() > info.size
+    if more { let _ = items.try_pop() }
+    if input.before { items.reverse() }
+    if !items.is_empty() {
+        info.links(items[0].id,items[items.len()-1].id,more,input.anchor>0,input.before)
+    } else if info.page > 0 {
+        info.links(0,0,false,false,false)
+    }
+    .Ok(WorkspacePage { items:move items,meta:move info })
+}
+
+pub fn WorkspaceQuery.collection(q: WorkspaceQuery, req: http.Request, policy: Collection) -> http.Response
+    needs { sql.Db } fails { sql.Error }
+{
+    let raw = std.text.from_utf8_slice(req.query()) ?? return http.Response.error_json(400,"invalid_query","Expected UTF-8")
+    match q.collect(raw,policy)? {
+        .Ok(page) => http.Response.json(200,page),
+        .Err(code) => http.Response.error_json(400,code,"Check collection parameters or restart from the first page"),
+    }
+}
+
+priv fn collection_workspaces() -> Collection {
+    Collection { sort:"id",sorts:["name","-name","owner_id","-owner_id","id","-id"],filters:["eq_name","contains_name","eq_owner_id","lt_owner_id","gt_owner_id","eq_id","lt_id","gt_id"] }
+}
+
+pub struct WorkspaceQuery {
+    priv terms: Vec<sql.Query> = [],
+    priv order: str = "id",
+    priv descending: bool = false,
+    priv maximum: i64 = 1000,
+    priv collection_order: bool = false,
+    priv skip: i64 = 0,
+}
+
+pub fn WorkspaceQuery.page(mut q: WorkspaceQuery, size: i64, offset: i64 = 0) fails { sql.Error } {
+    if size < 1 || size > 1000 || offset < 0 { fail sql.Error.Usage }
+    q.maximum = size
+    q.skip = offset
+}
+
+pub fn WorkspaceQuery.count(q: WorkspaceQuery) -> i64 needs { sql.Db } fails { sql.Error } {
+    let clauses = filters(q.terms)
+    sql"SELECT count(*) FROM \"workspaces\" $clauses".scalar<i64>()?
+}
+
+/// Add a parenthesized predicate. Bind all input through the SQL template.
+pub fn WorkspaceQuery.filter(mut q: WorkspaceQuery, predicate: sql.Query) {
+    q.terms.push(sql"($predicate)")
+}
+
+/// Compose the filtered page into a larger statement without fetching any rows.
+pub fn WorkspaceQuery.select(q: WorkspaceQuery) -> sql.Query {
+    let clauses = filters(q.terms)
+    let direction = if q.descending { sql.frag("DESC") } else { sql.frag("ASC") }
+    let size = q.maximum
+    let offset = q.skip
+    // id is already unique. A redundant tie-breaker can force a full sort.
+    if q.order == "id" {
+        return sql"SELECT * FROM \"workspaces\" $clauses ORDER BY id $direction LIMIT $size OFFSET $offset"
+    }
+    let field = sql.ident(q.order)
+    if q.collection_order { return sql"SELECT * FROM \"workspaces\" $clauses ORDER BY $field $direction, id $direction LIMIT $size OFFSET $offset" }
+    sql"SELECT * FROM \"workspaces\" $clauses ORDER BY $field $direction, id LIMIT $size OFFSET $offset"
+}
+
+pub fn WorkspaceQuery.all(q: WorkspaceQuery) -> Vec<Workspace> needs { sql.Db } fails { sql.Error } {
+    q.select().query_as<Workspace>()?
+}
+
+pub fn WorkspaceQuery.first(q: WorkspaceQuery) -> Option<Workspace> needs { sql.Db } fails { sql.Error } {
+    let one = q.clone()
+    one.page(1,q.skip)?
+    one.all()?.get_cloned(0)
+}
+
+// Standalone atomic inserts. A validation or database error rolls back the entire batch.
+pub fn insert_all_workspaces(drafts: Vec<DraftWorkspace>) -> Vec<Workspace> needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> Vec<Workspace> {
+        provide { sql.InTx(tx.id()) } {
+            let rows: Vec<Workspace> = []
+            for draft in drafts {
+                let .Some(saved) = save_workspaces(.None,draft)? else { fail sql.Error.Internal }
+                rows.push(move saved)
+            }
+            rows
+        }
+    })?
+}
+
+pub fn DraftWorkspace.validate(input: DraftWorkspace) -> Validation {
+    let errors = Validation {}
+    validate_model(Change.ForWorkspace(input.clone()),mut errors)
+    errors
+}
+
+// One bound IN query per batch. The caller retains row ordering and duplicate keys.
+pub fn preload_memberships_workspace_id(rows: Vec<Membership>) -> Map<i64,Workspace> needs { sql.Db } fails { sql.Error } {
+    let loaded: Map<i64,Workspace> = Map.new()
+    let keys: Vec<i64> = []
+    for i in 0..rows.len() {
+        let id = rows[i].r#workspace_id
+        if !loaded.contains(id) && !keys.contains(id) { keys.push(id) }
+        if keys.len() == 400 || i+1 == rows.len() {
+            if keys.is_empty() { continue }
+            let ids = sql.list(keys.view_of())
+            let parents = sql"SELECT * FROM \"workspaces\" WHERE id IN $ids".query_as<Workspace>()?
+            for row in parents { loaded.insert(row.id,row.clone()) }
+            keys.clear()
+        }
+    }
+    loaded
+}
+
+pub fn preload_memberships_by_workspace_id(parents: Vec<Workspace>) -> Map<i64,Vec<Membership>> needs { sql.Db } fails { sql.Error } {
+    let groups: Map<i64,Vec<Membership>> = Map.new()
+    let keys: Vec<i64> = []
+    for i in 0..parents.len() {
+        let id = parents[i].id
+        if !groups.contains(id) { groups.insert(id,[]); keys.push(id) }
+        if keys.len() == 400 || i+1 == parents.len() {
+            if keys.is_empty() { continue }
+            let ids = sql.list(keys.view_of())
+            let rows = sql"SELECT * FROM \"memberships\" WHERE \"workspace_id\" IN $ids ORDER BY id".query_as<Membership>()?
+            for row in rows {
+                let key = row.r#workspace_id
+                let bucket = groups.remove(key) ?? []
+                bucket.push(row.clone())
+                groups.insert(key,move bucket)
+            }
+            keys.clear()
+        }
+    }
+    groups
+}
+pub fn MembershipQuery.order_workspace_id(mut q: MembershipQuery, descending: bool = false) { q.order = "workspace_id"; q.descending = descending }
+pub fn MembershipQuery.eq_workspace_id(mut q: MembershipQuery, value: i64) { q.terms.push(sql"\"workspace_id\" = $value") }
+pub fn MembershipQuery.gt_workspace_id(mut q: MembershipQuery, value: i64) { q.terms.push(sql"\"workspace_id\" > $value") }
+pub fn MembershipQuery.lt_workspace_id(mut q: MembershipQuery, value: i64) { q.terms.push(sql"\"workspace_id\" < $value") }
+pub fn MembershipQuery.order_account_id(mut q: MembershipQuery, descending: bool = false) { q.order = "account_id"; q.descending = descending }
+pub fn MembershipQuery.eq_account_id(mut q: MembershipQuery, value: i64) { q.terms.push(sql"\"account_id\" = $value") }
+pub fn MembershipQuery.gt_account_id(mut q: MembershipQuery, value: i64) { q.terms.push(sql"\"account_id\" > $value") }
+pub fn MembershipQuery.lt_account_id(mut q: MembershipQuery, value: i64) { q.terms.push(sql"\"account_id\" < $value") }
+pub fn MembershipQuery.order_role(mut q: MembershipQuery, descending: bool = false) { q.order = "role"; q.descending = descending }
+pub fn MembershipQuery.eq_role(mut q: MembershipQuery, value: str) { q.terms.push(sql"\"role\" = $value") }
+pub fn MembershipQuery.order_id(mut q: MembershipQuery, descending: bool = false) { q.order = "id"; q.descending = descending }
+pub fn MembershipQuery.eq_id(mut q: MembershipQuery, value: i64) { q.terms.push(sql"\"id\" = $value") }
+pub fn MembershipQuery.gt_id(mut q: MembershipQuery, value: i64) { q.terms.push(sql"\"id\" > $value") }
+pub fn MembershipQuery.lt_id(mut q: MembershipQuery, value: i64) { q.terms.push(sql"\"id\" < $value") }
+
+@derive(std.Json)
+pub struct MembershipPage {
+    pub items: Vec<Membership> = [],
+    pub meta: PageInfo = PageInfo {},
+}
+
+pub fn MembershipQuery.collect(q: MembershipQuery, raw: str, policy: Collection) -> Result<MembershipPage,str>
+    needs { sql.Db } fails { sql.Error }
+{
+    let input = collection_input(raw,policy)
+    if !input.problem.is_empty() { return .Err(input.problem.clone()) }
+    let info = input.info.clone()
+    let query = q.clone()
+    let descending = info.sort.starts_with("-")
+    let order = if descending { info.sort[1..].clone() } else { info.sort.clone() }
+    let allowed: Vec<str> = ["workspace_id","account_id","role","id"]
+    if !allowed.contains(order) { return .Err("invalid_sort") }
+    query.order = order.clone()
+    query.descending = descending != input.before
+    query.collection_order = true
+    for (key,value) in input.conditions {
+        match key {
+            "eq_workspace_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.eq_workspace_id(v) },
+            "lt_workspace_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.lt_workspace_id(v) },
+            "gt_workspace_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.gt_workspace_id(v) },
+            "eq_account_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.eq_account_id(v) },
+            "lt_account_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.lt_account_id(v) },
+            "gt_account_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.gt_account_id(v) },
+            "eq_role" => { let v = value.clone(); query.eq_role(v) },
+            "contains_role" => { let v = collection_pattern(value); query.filter(sql"lower(\"role\") LIKE lower($v) ESCAPE '!'") },
+            "eq_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.eq_id(v) },
+            "lt_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.lt_id(v) },
+            "gt_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.gt_id(v) },
+            _ => return .Err("invalid_filter"),
+        }
+    }
+    if input.anchor > 0 {
+        let anchor = query.clone()
+        anchor.eq_id(input.anchor)
+        anchor.page(1)?
+        let .Some(row) = anchor.first()? else { return .Err("stale_cursor") }
+        let id = row.id
+        let op = if query.descending { sql.frag("<") } else { sql.frag(">") }
+        match order {
+            "id" => query.filter(sql"id $op $id"),
+            "workspace_id" => { let v = row.r#workspace_id; query.filter(sql"(\"workspace_id\",id) $op ($v,$id)") },
+            "account_id" => { let v = row.r#account_id; query.filter(sql"(\"account_id\",id) $op ($v,$id)") },
+            "role" => { let v = row.r#role.clone(); query.filter(sql"(\"role\",id) $op ($v,$id)") },
+            _ => return .Err("invalid_sort"),
+        }
+    }
+    let offset: i64 = 0
+    if info.page > 0 {
+        info.total = query.count()?
+        offset = (info.page-1)*info.size
+    }
+    query.page(info.size+1,offset)?
+    let items = query.all()?
+    let more = items.len().to_i64() > info.size
+    if more { let _ = items.try_pop() }
+    if input.before { items.reverse() }
+    if !items.is_empty() {
+        info.links(items[0].id,items[items.len()-1].id,more,input.anchor>0,input.before)
+    } else if info.page > 0 {
+        info.links(0,0,false,false,false)
+    }
+    .Ok(MembershipPage { items:move items,meta:move info })
+}
+
+pub fn MembershipQuery.collection(q: MembershipQuery, req: http.Request, policy: Collection) -> http.Response
+    needs { sql.Db } fails { sql.Error }
+{
+    let raw = std.text.from_utf8_slice(req.query()) ?? return http.Response.error_json(400,"invalid_query","Expected UTF-8")
+    match q.collect(raw,policy)? {
+        .Ok(page) => http.Response.json(200,page),
+        .Err(code) => http.Response.error_json(400,code,"Check collection parameters or restart from the first page"),
+    }
+}
+
+priv fn collection_memberships() -> Collection {
+    Collection { sort:"id",sorts:["workspace_id","-workspace_id","account_id","-account_id","role","-role","id","-id"],filters:["eq_workspace_id","lt_workspace_id","gt_workspace_id","eq_account_id","lt_account_id","gt_account_id","eq_role","contains_role","eq_id","lt_id","gt_id"] }
+}
+
+pub struct MembershipQuery {
+    priv terms: Vec<sql.Query> = [],
+    priv order: str = "id",
+    priv descending: bool = false,
+    priv maximum: i64 = 1000,
+    priv collection_order: bool = false,
+    priv skip: i64 = 0,
+}
+
+pub fn MembershipQuery.page(mut q: MembershipQuery, size: i64, offset: i64 = 0) fails { sql.Error } {
+    if size < 1 || size > 1000 || offset < 0 { fail sql.Error.Usage }
+    q.maximum = size
+    q.skip = offset
+}
+
+pub fn MembershipQuery.count(q: MembershipQuery) -> i64 needs { sql.Db } fails { sql.Error } {
+    let clauses = filters(q.terms)
+    sql"SELECT count(*) FROM \"memberships\" $clauses".scalar<i64>()?
+}
+
+/// Add a parenthesized predicate. Bind all input through the SQL template.
+pub fn MembershipQuery.filter(mut q: MembershipQuery, predicate: sql.Query) {
+    q.terms.push(sql"($predicate)")
+}
+
+/// Compose the filtered page into a larger statement without fetching any rows.
+pub fn MembershipQuery.select(q: MembershipQuery) -> sql.Query {
+    let clauses = filters(q.terms)
+    let direction = if q.descending { sql.frag("DESC") } else { sql.frag("ASC") }
+    let size = q.maximum
+    let offset = q.skip
+    // id is already unique. A redundant tie-breaker can force a full sort.
+    if q.order == "id" {
+        return sql"SELECT * FROM \"memberships\" $clauses ORDER BY id $direction LIMIT $size OFFSET $offset"
+    }
+    let field = sql.ident(q.order)
+    if q.collection_order { return sql"SELECT * FROM \"memberships\" $clauses ORDER BY $field $direction, id $direction LIMIT $size OFFSET $offset" }
+    sql"SELECT * FROM \"memberships\" $clauses ORDER BY $field $direction, id LIMIT $size OFFSET $offset"
+}
+
+pub fn MembershipQuery.all(q: MembershipQuery) -> Vec<Membership> needs { sql.Db } fails { sql.Error } {
+    q.select().query_as<Membership>()?
+}
+
+pub fn MembershipQuery.first(q: MembershipQuery) -> Option<Membership> needs { sql.Db } fails { sql.Error } {
+    let one = q.clone()
+    one.page(1,q.skip)?
+    one.all()?.get_cloned(0)
+}
+
+// Standalone atomic inserts. A validation or database error rolls back the entire batch.
+pub fn insert_all_memberships(drafts: Vec<DraftMembership>) -> Vec<Membership> needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> Vec<Membership> {
+        provide { sql.InTx(tx.id()) } {
+            let rows: Vec<Membership> = []
+            for draft in drafts {
+                let .Some(saved) = save_memberships(.None,draft)? else { fail sql.Error.Internal }
+                rows.push(move saved)
+            }
+            rows
+        }
+    })?
+}
+
+pub fn DraftMembership.validate(input: DraftMembership) -> Validation {
+    let errors = Validation {}
+    errors.require("workspace_id",input.r#workspace_id > 0,"positive")
+    validate_model(Change.ForMembership(input.clone()),mut errors)
+    errors
+}
+
+// One bound IN query per batch. The caller retains row ordering and duplicate keys.
+pub fn preload_issues_workspace_id(rows: Vec<Issue>) -> Map<i64,Workspace> needs { sql.Db } fails { sql.Error } {
+    let loaded: Map<i64,Workspace> = Map.new()
+    let keys: Vec<i64> = []
+    for i in 0..rows.len() {
+        let id = rows[i].r#workspace_id
+        if !loaded.contains(id) && !keys.contains(id) { keys.push(id) }
+        if keys.len() == 400 || i+1 == rows.len() {
+            if keys.is_empty() { continue }
+            let ids = sql.list(keys.view_of())
+            let parents = sql"SELECT * FROM \"workspaces\" WHERE id IN $ids".query_as<Workspace>()?
+            for row in parents { loaded.insert(row.id,row.clone()) }
+            keys.clear()
+        }
+    }
+    loaded
+}
+
+pub fn preload_issues_by_workspace_id(parents: Vec<Workspace>) -> Map<i64,Vec<Issue>> needs { sql.Db } fails { sql.Error } {
+    let groups: Map<i64,Vec<Issue>> = Map.new()
+    let keys: Vec<i64> = []
+    for i in 0..parents.len() {
+        let id = parents[i].id
+        if !groups.contains(id) { groups.insert(id,[]); keys.push(id) }
+        if keys.len() == 400 || i+1 == parents.len() {
+            if keys.is_empty() { continue }
+            let ids = sql.list(keys.view_of())
+            let rows = sql"SELECT * FROM \"issues\" WHERE \"workspace_id\" IN $ids ORDER BY id".query_as<Issue>()?
+            for row in rows {
+                let key = row.r#workspace_id
+                let bucket = groups.remove(key) ?? []
+                bucket.push(row.clone())
+                groups.insert(key,move bucket)
+            }
+            keys.clear()
+        }
+    }
+    groups
+}
+pub fn IssueQuery.order_workspace_id(mut q: IssueQuery, descending: bool = false) { q.order = "workspace_id"; q.descending = descending }
+pub fn IssueQuery.eq_workspace_id(mut q: IssueQuery, value: i64) { q.terms.push(sql"\"workspace_id\" = $value") }
+pub fn IssueQuery.gt_workspace_id(mut q: IssueQuery, value: i64) { q.terms.push(sql"\"workspace_id\" > $value") }
+pub fn IssueQuery.lt_workspace_id(mut q: IssueQuery, value: i64) { q.terms.push(sql"\"workspace_id\" < $value") }
+pub fn IssueQuery.order_author_id(mut q: IssueQuery, descending: bool = false) { q.order = "author_id"; q.descending = descending }
+pub fn IssueQuery.eq_author_id(mut q: IssueQuery, value: i64) { q.terms.push(sql"\"author_id\" = $value") }
+pub fn IssueQuery.gt_author_id(mut q: IssueQuery, value: i64) { q.terms.push(sql"\"author_id\" > $value") }
+pub fn IssueQuery.lt_author_id(mut q: IssueQuery, value: i64) { q.terms.push(sql"\"author_id\" < $value") }
+pub fn IssueQuery.order_title(mut q: IssueQuery, descending: bool = false) { q.order = "title"; q.descending = descending }
+pub fn IssueQuery.eq_title(mut q: IssueQuery, value: str) { q.terms.push(sql"\"title\" = $value") }
+pub fn IssueQuery.order_body(mut q: IssueQuery, descending: bool = false) { q.order = "body"; q.descending = descending }
+pub fn IssueQuery.eq_body(mut q: IssueQuery, value: str) { q.terms.push(sql"\"body\" = $value") }
+pub fn IssueQuery.order_status(mut q: IssueQuery, descending: bool = false) { q.order = "status"; q.descending = descending }
+pub fn IssueQuery.eq_status(mut q: IssueQuery, value: str) { q.terms.push(sql"\"status\" = $value") }
+pub fn IssueQuery.order_id(mut q: IssueQuery, descending: bool = false) { q.order = "id"; q.descending = descending }
+pub fn IssueQuery.eq_id(mut q: IssueQuery, value: i64) { q.terms.push(sql"\"id\" = $value") }
+pub fn IssueQuery.gt_id(mut q: IssueQuery, value: i64) { q.terms.push(sql"\"id\" > $value") }
+pub fn IssueQuery.lt_id(mut q: IssueQuery, value: i64) { q.terms.push(sql"\"id\" < $value") }
+
+@derive(std.Json)
+pub struct IssuePage {
+    pub items: Vec<Issue> = [],
+    pub meta: PageInfo = PageInfo {},
+}
+
+pub fn IssueQuery.collect(q: IssueQuery, raw: str, policy: Collection) -> Result<IssuePage,str>
+    needs { sql.Db } fails { sql.Error }
+{
+    let input = collection_input(raw,policy)
+    if !input.problem.is_empty() { return .Err(input.problem.clone()) }
+    let info = input.info.clone()
+    let query = q.clone()
+    let descending = info.sort.starts_with("-")
+    let order = if descending { info.sort[1..].clone() } else { info.sort.clone() }
+    let allowed: Vec<str> = ["workspace_id","author_id","title","body","status","id"]
+    if !allowed.contains(order) { return .Err("invalid_sort") }
+    query.order = order.clone()
+    query.descending = descending != input.before
+    query.collection_order = true
+    for (key,value) in input.conditions {
+        match key {
+            "eq_workspace_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.eq_workspace_id(v) },
+            "lt_workspace_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.lt_workspace_id(v) },
+            "gt_workspace_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.gt_workspace_id(v) },
+            "eq_author_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.eq_author_id(v) },
+            "lt_author_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.lt_author_id(v) },
+            "gt_author_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.gt_author_id(v) },
+            "eq_title" => { let v = value.clone(); query.eq_title(v) },
+            "contains_title" => { let v = collection_pattern(value); query.filter(sql"lower(\"title\") LIKE lower($v) ESCAPE '!'") },
+            "eq_body" => { let v = value.clone(); query.eq_body(v) },
+            "contains_body" => { let v = collection_pattern(value); query.filter(sql"lower(\"body\") LIKE lower($v) ESCAPE '!'") },
+            "eq_status" => { let v = value.clone(); query.eq_status(v) },
+            "contains_status" => { let v = collection_pattern(value); query.filter(sql"lower(\"status\") LIKE lower($v) ESCAPE '!'") },
+            "eq_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.eq_id(v) },
+            "lt_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.lt_id(v) },
+            "gt_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.gt_id(v) },
+            _ => return .Err("invalid_filter"),
+        }
+    }
+    if input.anchor > 0 {
+        let anchor = query.clone()
+        anchor.eq_id(input.anchor)
+        anchor.page(1)?
+        let .Some(row) = anchor.first()? else { return .Err("stale_cursor") }
+        let id = row.id
+        let op = if query.descending { sql.frag("<") } else { sql.frag(">") }
+        match order {
+            "id" => query.filter(sql"id $op $id"),
+            "workspace_id" => { let v = row.r#workspace_id; query.filter(sql"(\"workspace_id\",id) $op ($v,$id)") },
+            "author_id" => { let v = row.r#author_id; query.filter(sql"(\"author_id\",id) $op ($v,$id)") },
+            "title" => { let v = row.r#title.clone(); query.filter(sql"(\"title\",id) $op ($v,$id)") },
+            "body" => { let v = row.r#body.clone(); query.filter(sql"(\"body\",id) $op ($v,$id)") },
+            "status" => { let v = row.r#status.clone(); query.filter(sql"(\"status\",id) $op ($v,$id)") },
+            _ => return .Err("invalid_sort"),
+        }
+    }
+    let offset: i64 = 0
+    if info.page > 0 {
+        info.total = query.count()?
+        offset = (info.page-1)*info.size
+    }
+    query.page(info.size+1,offset)?
+    let items = query.all()?
+    let more = items.len().to_i64() > info.size
+    if more { let _ = items.try_pop() }
+    if input.before { items.reverse() }
+    if !items.is_empty() {
+        info.links(items[0].id,items[items.len()-1].id,more,input.anchor>0,input.before)
+    } else if info.page > 0 {
+        info.links(0,0,false,false,false)
+    }
+    .Ok(IssuePage { items:move items,meta:move info })
+}
+
+pub fn IssueQuery.collection(q: IssueQuery, req: http.Request, policy: Collection) -> http.Response
+    needs { sql.Db } fails { sql.Error }
+{
+    let raw = std.text.from_utf8_slice(req.query()) ?? return http.Response.error_json(400,"invalid_query","Expected UTF-8")
+    match q.collect(raw,policy)? {
+        .Ok(page) => http.Response.json(200,page),
+        .Err(code) => http.Response.error_json(400,code,"Check collection parameters or restart from the first page"),
+    }
+}
+
+priv fn collection_issues() -> Collection {
+    Collection { sort:"id",sorts:["workspace_id","-workspace_id","author_id","-author_id","title","-title","body","-body","status","-status","id","-id"],filters:["eq_workspace_id","lt_workspace_id","gt_workspace_id","eq_author_id","lt_author_id","gt_author_id","eq_title","contains_title","eq_body","contains_body","eq_status","contains_status","eq_id","lt_id","gt_id"] }
+}
+
+pub struct IssueQuery {
+    priv terms: Vec<sql.Query> = [],
+    priv order: str = "id",
+    priv descending: bool = false,
+    priv maximum: i64 = 1000,
+    priv collection_order: bool = false,
+    priv skip: i64 = 0,
+}
+
+pub fn IssueQuery.page(mut q: IssueQuery, size: i64, offset: i64 = 0) fails { sql.Error } {
+    if size < 1 || size > 1000 || offset < 0 { fail sql.Error.Usage }
+    q.maximum = size
+    q.skip = offset
+}
+
+pub fn IssueQuery.count(q: IssueQuery) -> i64 needs { sql.Db } fails { sql.Error } {
+    let clauses = filters(q.terms)
+    sql"SELECT count(*) FROM \"issues\" $clauses".scalar<i64>()?
+}
+
+/// Add a parenthesized predicate. Bind all input through the SQL template.
+pub fn IssueQuery.filter(mut q: IssueQuery, predicate: sql.Query) {
+    q.terms.push(sql"($predicate)")
+}
+
+/// Compose the filtered page into a larger statement without fetching any rows.
+pub fn IssueQuery.select(q: IssueQuery) -> sql.Query {
+    let clauses = filters(q.terms)
+    let direction = if q.descending { sql.frag("DESC") } else { sql.frag("ASC") }
+    let size = q.maximum
+    let offset = q.skip
+    // id is already unique. A redundant tie-breaker can force a full sort.
+    if q.order == "id" {
+        return sql"SELECT * FROM \"issues\" $clauses ORDER BY id $direction LIMIT $size OFFSET $offset"
+    }
+    let field = sql.ident(q.order)
+    if q.collection_order { return sql"SELECT * FROM \"issues\" $clauses ORDER BY $field $direction, id $direction LIMIT $size OFFSET $offset" }
+    sql"SELECT * FROM \"issues\" $clauses ORDER BY $field $direction, id LIMIT $size OFFSET $offset"
+}
+
+pub fn IssueQuery.all(q: IssueQuery) -> Vec<Issue> needs { sql.Db } fails { sql.Error } {
+    q.select().query_as<Issue>()?
+}
+
+pub fn IssueQuery.first(q: IssueQuery) -> Option<Issue> needs { sql.Db } fails { sql.Error } {
+    let one = q.clone()
+    one.page(1,q.skip)?
+    one.all()?.get_cloned(0)
+}
+
+// Standalone atomic inserts. A validation or database error rolls back the entire batch.
+pub fn insert_all_issues(drafts: Vec<DraftIssue>) -> Vec<Issue> needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> Vec<Issue> {
+        provide { sql.InTx(tx.id()) } {
+            let rows: Vec<Issue> = []
+            for draft in drafts {
+                let .Some(saved) = save_issues(.None,draft)? else { fail sql.Error.Internal }
+                rows.push(move saved)
+            }
+            rows
+        }
+    })?
+}
+
+pub fn DraftIssue.validate(input: DraftIssue) -> Validation {
+    let errors = Validation {}
+    errors.require("workspace_id",input.r#workspace_id > 0,"positive")
+    validate_model(Change.ForIssue(input.clone()),mut errors)
+    errors
+}
+
+// One bound IN query per batch. The caller retains row ordering and duplicate keys.
+pub fn preload_comments_issue_id(rows: Vec<Comment>) -> Map<i64,Issue> needs { sql.Db } fails { sql.Error } {
+    let loaded: Map<i64,Issue> = Map.new()
+    let keys: Vec<i64> = []
+    for i in 0..rows.len() {
+        let id = rows[i].r#issue_id
+        if !loaded.contains(id) && !keys.contains(id) { keys.push(id) }
+        if keys.len() == 400 || i+1 == rows.len() {
+            if keys.is_empty() { continue }
+            let ids = sql.list(keys.view_of())
+            let parents = sql"SELECT * FROM \"issues\" WHERE id IN $ids".query_as<Issue>()?
+            for row in parents { loaded.insert(row.id,row.clone()) }
+            keys.clear()
+        }
+    }
+    loaded
+}
+
+pub fn preload_comments_by_issue_id(parents: Vec<Issue>) -> Map<i64,Vec<Comment>> needs { sql.Db } fails { sql.Error } {
+    let groups: Map<i64,Vec<Comment>> = Map.new()
+    let keys: Vec<i64> = []
+    for i in 0..parents.len() {
+        let id = parents[i].id
+        if !groups.contains(id) { groups.insert(id,[]); keys.push(id) }
+        if keys.len() == 400 || i+1 == parents.len() {
+            if keys.is_empty() { continue }
+            let ids = sql.list(keys.view_of())
+            let rows = sql"SELECT * FROM \"comments\" WHERE \"issue_id\" IN $ids ORDER BY id".query_as<Comment>()?
+            for row in rows {
+                let key = row.r#issue_id
+                let bucket = groups.remove(key) ?? []
+                bucket.push(row.clone())
+                groups.insert(key,move bucket)
+            }
+            keys.clear()
+        }
+    }
+    groups
+}
+pub fn CommentQuery.order_issue_id(mut q: CommentQuery, descending: bool = false) { q.order = "issue_id"; q.descending = descending }
+pub fn CommentQuery.eq_issue_id(mut q: CommentQuery, value: i64) { q.terms.push(sql"\"issue_id\" = $value") }
+pub fn CommentQuery.gt_issue_id(mut q: CommentQuery, value: i64) { q.terms.push(sql"\"issue_id\" > $value") }
+pub fn CommentQuery.lt_issue_id(mut q: CommentQuery, value: i64) { q.terms.push(sql"\"issue_id\" < $value") }
+pub fn CommentQuery.order_author_id(mut q: CommentQuery, descending: bool = false) { q.order = "author_id"; q.descending = descending }
+pub fn CommentQuery.eq_author_id(mut q: CommentQuery, value: i64) { q.terms.push(sql"\"author_id\" = $value") }
+pub fn CommentQuery.gt_author_id(mut q: CommentQuery, value: i64) { q.terms.push(sql"\"author_id\" > $value") }
+pub fn CommentQuery.lt_author_id(mut q: CommentQuery, value: i64) { q.terms.push(sql"\"author_id\" < $value") }
+pub fn CommentQuery.order_body(mut q: CommentQuery, descending: bool = false) { q.order = "body"; q.descending = descending }
+pub fn CommentQuery.eq_body(mut q: CommentQuery, value: str) { q.terms.push(sql"\"body\" = $value") }
+pub fn CommentQuery.order_id(mut q: CommentQuery, descending: bool = false) { q.order = "id"; q.descending = descending }
+pub fn CommentQuery.eq_id(mut q: CommentQuery, value: i64) { q.terms.push(sql"\"id\" = $value") }
+pub fn CommentQuery.gt_id(mut q: CommentQuery, value: i64) { q.terms.push(sql"\"id\" > $value") }
+pub fn CommentQuery.lt_id(mut q: CommentQuery, value: i64) { q.terms.push(sql"\"id\" < $value") }
+
+@derive(std.Json)
+pub struct CommentPage {
+    pub items: Vec<Comment> = [],
+    pub meta: PageInfo = PageInfo {},
+}
+
+pub fn CommentQuery.collect(q: CommentQuery, raw: str, policy: Collection) -> Result<CommentPage,str>
+    needs { sql.Db } fails { sql.Error }
+{
+    let input = collection_input(raw,policy)
+    if !input.problem.is_empty() { return .Err(input.problem.clone()) }
+    let info = input.info.clone()
+    let query = q.clone()
+    let descending = info.sort.starts_with("-")
+    let order = if descending { info.sort[1..].clone() } else { info.sort.clone() }
+    let allowed: Vec<str> = ["issue_id","author_id","body","id"]
+    if !allowed.contains(order) { return .Err("invalid_sort") }
+    query.order = order.clone()
+    query.descending = descending != input.before
+    query.collection_order = true
+    for (key,value) in input.conditions {
+        match key {
+            "eq_issue_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.eq_issue_id(v) },
+            "lt_issue_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.lt_issue_id(v) },
+            "gt_issue_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.gt_issue_id(v) },
+            "eq_author_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.eq_author_id(v) },
+            "lt_author_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.lt_author_id(v) },
+            "gt_author_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.gt_author_id(v) },
+            "eq_body" => { let v = value.clone(); query.eq_body(v) },
+            "contains_body" => { let v = collection_pattern(value); query.filter(sql"lower(\"body\") LIKE lower($v) ESCAPE '!'") },
+            "eq_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.eq_id(v) },
+            "lt_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.lt_id(v) },
+            "gt_id" => { let v = std.num.parse_i64(value) ?? return .Err("invalid_filter"); if std.text.show(v) != value { return .Err("invalid_filter") }; query.gt_id(v) },
+            _ => return .Err("invalid_filter"),
+        }
+    }
+    if input.anchor > 0 {
+        let anchor = query.clone()
+        anchor.eq_id(input.anchor)
+        anchor.page(1)?
+        let .Some(row) = anchor.first()? else { return .Err("stale_cursor") }
+        let id = row.id
+        let op = if query.descending { sql.frag("<") } else { sql.frag(">") }
+        match order {
+            "id" => query.filter(sql"id $op $id"),
+            "issue_id" => { let v = row.r#issue_id; query.filter(sql"(\"issue_id\",id) $op ($v,$id)") },
+            "author_id" => { let v = row.r#author_id; query.filter(sql"(\"author_id\",id) $op ($v,$id)") },
+            "body" => { let v = row.r#body.clone(); query.filter(sql"(\"body\",id) $op ($v,$id)") },
+            _ => return .Err("invalid_sort"),
+        }
+    }
+    let offset: i64 = 0
+    if info.page > 0 {
+        info.total = query.count()?
+        offset = (info.page-1)*info.size
+    }
+    query.page(info.size+1,offset)?
+    let items = query.all()?
+    let more = items.len().to_i64() > info.size
+    if more { let _ = items.try_pop() }
+    if input.before { items.reverse() }
+    if !items.is_empty() {
+        info.links(items[0].id,items[items.len()-1].id,more,input.anchor>0,input.before)
+    } else if info.page > 0 {
+        info.links(0,0,false,false,false)
+    }
+    .Ok(CommentPage { items:move items,meta:move info })
+}
+
+pub fn CommentQuery.collection(q: CommentQuery, req: http.Request, policy: Collection) -> http.Response
+    needs { sql.Db } fails { sql.Error }
+{
+    let raw = std.text.from_utf8_slice(req.query()) ?? return http.Response.error_json(400,"invalid_query","Expected UTF-8")
+    match q.collect(raw,policy)? {
+        .Ok(page) => http.Response.json(200,page),
+        .Err(code) => http.Response.error_json(400,code,"Check collection parameters or restart from the first page"),
+    }
+}
+
+priv fn collection_comments() -> Collection {
+    Collection { sort:"id",sorts:["issue_id","-issue_id","author_id","-author_id","body","-body","id","-id"],filters:["eq_issue_id","lt_issue_id","gt_issue_id","eq_author_id","lt_author_id","gt_author_id","eq_body","contains_body","eq_id","lt_id","gt_id"] }
+}
+
+pub struct CommentQuery {
+    priv terms: Vec<sql.Query> = [],
+    priv order: str = "id",
+    priv descending: bool = false,
+    priv maximum: i64 = 1000,
+    priv collection_order: bool = false,
+    priv skip: i64 = 0,
+}
+
+pub fn CommentQuery.page(mut q: CommentQuery, size: i64, offset: i64 = 0) fails { sql.Error } {
+    if size < 1 || size > 1000 || offset < 0 { fail sql.Error.Usage }
+    q.maximum = size
+    q.skip = offset
+}
+
+pub fn CommentQuery.count(q: CommentQuery) -> i64 needs { sql.Db } fails { sql.Error } {
+    let clauses = filters(q.terms)
+    sql"SELECT count(*) FROM \"comments\" $clauses".scalar<i64>()?
+}
+
+/// Add a parenthesized predicate. Bind all input through the SQL template.
+pub fn CommentQuery.filter(mut q: CommentQuery, predicate: sql.Query) {
+    q.terms.push(sql"($predicate)")
+}
+
+/// Compose the filtered page into a larger statement without fetching any rows.
+pub fn CommentQuery.select(q: CommentQuery) -> sql.Query {
+    let clauses = filters(q.terms)
+    let direction = if q.descending { sql.frag("DESC") } else { sql.frag("ASC") }
+    let size = q.maximum
+    let offset = q.skip
+    // id is already unique. A redundant tie-breaker can force a full sort.
+    if q.order == "id" {
+        return sql"SELECT * FROM \"comments\" $clauses ORDER BY id $direction LIMIT $size OFFSET $offset"
+    }
+    let field = sql.ident(q.order)
+    if q.collection_order { return sql"SELECT * FROM \"comments\" $clauses ORDER BY $field $direction, id $direction LIMIT $size OFFSET $offset" }
+    sql"SELECT * FROM \"comments\" $clauses ORDER BY $field $direction, id LIMIT $size OFFSET $offset"
+}
+
+pub fn CommentQuery.all(q: CommentQuery) -> Vec<Comment> needs { sql.Db } fails { sql.Error } {
+    q.select().query_as<Comment>()?
+}
+
+pub fn CommentQuery.first(q: CommentQuery) -> Option<Comment> needs { sql.Db } fails { sql.Error } {
+    let one = q.clone()
+    one.page(1,q.skip)?
+    one.all()?.get_cloned(0)
+}
+
+// Standalone atomic inserts. A validation or database error rolls back the entire batch.
+pub fn insert_all_comments(drafts: Vec<DraftComment>) -> Vec<Comment> needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> Vec<Comment> {
+        provide { sql.InTx(tx.id()) } {
+            let rows: Vec<Comment> = []
+            for draft in drafts {
+                let .Some(saved) = save_comments(.None,draft)? else { fail sql.Error.Internal }
+                rows.push(move saved)
+            }
+            rows
+        }
+    })?
+}
+
+pub fn DraftComment.validate(input: DraftComment) -> Validation {
+    let errors = Validation {}
+    errors.require("issue_id",input.r#issue_id > 0,"positive")
+    validate_model(Change.ForComment(input.clone()),mut errors)
+    errors
+}
+@derive(std.Json, sql.Row)
+pub struct Workspace {
+    pub id: i64,
+    pub r#name: str,
+    pub r#owner_id: i64,
+}
+
+@derive(std.Json)
+pub struct DraftWorkspace {
+    pub r#name: str,
+    pub r#owner_id: i64,
+}
+
+// Domain operations have no HTTP dependency.
+pub fn list_workspaces() -> Vec<Workspace> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM \"workspaces\" ORDER BY id LIMIT 100".query_as<Workspace>()?
+}
+
+pub fn find_workspaces(id: i64) -> Option<Workspace> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM \"workspaces\" WHERE id = $id".query_opt<Workspace>()?
+}
+
+pub fn save_workspaces(id: Option<i64>, input: DraftWorkspace) -> Option<Workspace> needs { sql.Db } fails { sql.Error } {
+    if !input.validate().errors.is_empty() { fail sql.Error.Constraint }
+    let v_name = input.r#name.clone()
+    let v_owner_id = input.r#owner_id
+    if id is .Some(key) {
+        return sql"UPDATE \"workspaces\" SET \"name\" = $v_name, \"owner_id\" = $v_owner_id WHERE id = $key RETURNING *".returning_opt<Workspace>()?
+    }
+    .Some(sql"INSERT INTO \"workspaces\"(\"name\", \"owner_id\") VALUES($v_name, $v_owner_id) RETURNING *".returning_one<Workspace>()?)
+}
+
+pub fn delete_workspaces(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM \"workspaces\" WHERE id = $id".exec()? > 0
+}
+
+priv fn handle_workspaces(req: http.Request, action: u32) -> http.Response
+    needs { sql.Db } fails { sql.Error }
+{
+    if action == 0 { let q = WorkspaceQuery {}; return q.collection(req,collection_workspaces())? }
+    let id: i64 = 0
+    if action >= 2 {
+        let .Some(raw) = req.param(0) else { return bad_id() }
+        id = std.num.parse_i64(raw) ?? 0
+        if id <= 0 { return bad_id() }
+    }
+    if action == 2 {
+        let .Some(row) = find_workspaces(id)? else { return missing() }
+        return http.Response.json(200, row)
+    }
+    if action == 4 {
+        if !delete_workspaces(id)? { return missing() }
+        return http.Response.empty(204)
+    }
+    let input = std.json.decode_bytes<DraftWorkspace>(req.body_bytes())
+        ?? return http.Response.error_json(400, "invalid_body", "Expected name:string, owner_id:integer")
+    let errors = input.validate()
+    if !errors.errors.is_empty() { return errors.response() }
+    let key: Option<i64> = if action == 1 { .None } else { .Some(id) }
+    let .Some(saved) = save_workspaces(key, input)? else { return missing() }
+    http.Response.json(if action == 1 { 201 } else { 200 }, saved)
+}
+
+test "Workspace resource lifecycle" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        migrate()?
+        let router = http.Router.compile(endpoints().view_of())?
+        provide { RainApp } {
+            let body = r#"{"name":"Rain","owner_id":42}"#
+            assert request(router, "POST", "/workspaces", "{}").contains(" 400 ")
+            let created = request(router, "POST", "/workspaces", body)
+            if created.contains(" 422 ") { return }
+            assert created.contains(" 201 ")
+            assert request(router, "GET", "/workspaces", "").contains(r#""id":1"#)
+            assert request(router, "GET", "/workspaces?size=1&page=1", "").contains(r#""total":1"#)
+            assert request(router, "GET", "/workspaces?after=1", "").contains(r#""items":[]"#)
+            assert request(router, "GET", "/workspaces?offset=2", "").contains(" 400 ")
+            assert request(router, "GET", "/workspaces?size=101", "").contains(" 400 ")
+            assert request(router, "GET", "/workspaces/1", "").contains(" 200 ")
+            assert request(router, "PUT", "/workspaces/1", body).contains(" 200 ")
+            assert request(router, "DELETE", "/workspaces/1", "").contains(" 204 ")
+            assert request(router, "GET", "/workspaces/1", "").contains(" 404 ")
+        }
+    }
+}
+
+@derive(std.Json, sql.Row)
+pub struct Membership {
+    pub id: i64,
+    pub r#workspace_id: i64,
+    pub r#account_id: i64,
+    pub r#role: str,
+}
+
+@derive(std.Json)
+pub struct DraftMembership {
+    pub r#workspace_id: i64,
+    pub r#account_id: i64,
+    pub r#role: str,
+}
+
+// Domain operations have no HTTP dependency.
+pub fn list_memberships() -> Vec<Membership> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM \"memberships\" ORDER BY id LIMIT 100".query_as<Membership>()?
+}
+
+pub fn find_memberships(id: i64) -> Option<Membership> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM \"memberships\" WHERE id = $id".query_opt<Membership>()?
+}
+
+pub fn save_memberships(id: Option<i64>, input: DraftMembership) -> Option<Membership> needs { sql.Db } fails { sql.Error } {
+    if !input.validate().errors.is_empty() { fail sql.Error.Constraint }
+    let v_workspace_id = input.r#workspace_id
+    let v_account_id = input.r#account_id
+    let v_role = input.r#role.clone()
+    if id is .Some(key) {
+        return sql"UPDATE \"memberships\" SET \"workspace_id\" = $v_workspace_id, \"account_id\" = $v_account_id, \"role\" = $v_role WHERE id = $key RETURNING *".returning_opt<Membership>()?
+    }
+    .Some(sql"INSERT INTO \"memberships\"(\"workspace_id\", \"account_id\", \"role\") VALUES($v_workspace_id, $v_account_id, $v_role) RETURNING *".returning_one<Membership>()?)
+}
+
+pub fn delete_memberships(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM \"memberships\" WHERE id = $id".exec()? > 0
+}
+
+priv fn handle_memberships(req: http.Request, action: u32) -> http.Response
+    needs { sql.Db } fails { sql.Error }
+{
+    if action == 0 { let q = MembershipQuery {}; return q.collection(req,collection_memberships())? }
+    let id: i64 = 0
+    if action >= 2 {
+        let .Some(raw) = req.param(0) else { return bad_id() }
+        id = std.num.parse_i64(raw) ?? 0
+        if id <= 0 { return bad_id() }
+    }
+    if action == 2 {
+        let .Some(row) = find_memberships(id)? else { return missing() }
+        return http.Response.json(200, row)
+    }
+    if action == 4 {
+        if !delete_memberships(id)? { return missing() }
+        return http.Response.empty(204)
+    }
+    let input = std.json.decode_bytes<DraftMembership>(req.body_bytes())
+        ?? return http.Response.error_json(400, "invalid_body", "Expected workspace_id:Workspace, account_id:integer, role:string")
+    let errors = input.validate()
+    if !errors.errors.is_empty() { return errors.response() }
+    let key: Option<i64> = if action == 1 { .None } else { .Some(id) }
+    let .Some(saved) = save_memberships(key, input)? else { return missing() }
+    http.Response.json(if action == 1 { 201 } else { 200 }, saved)
+}
+
+test "Membership resource lifecycle" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        migrate()?
+        let router = http.Router.compile(endpoints().view_of())?
+        provide { RainApp } {
+            let seeded_workspaces = request(router, "POST", "/workspaces", r#"{"name":"Rain","owner_id":42}"#)
+            if seeded_workspaces.contains(" 422 ") { return }
+            assert seeded_workspaces.contains(" 201 ")
+            let body = r#"{"workspace_id":1,"account_id":42,"role":"Rain"}"#
+            assert request(router, "POST", "/memberships", "{}").contains(" 400 ")
+            let created = request(router, "POST", "/memberships", body)
+            if created.contains(" 422 ") { return }
+            assert created.contains(" 201 ")
+            assert request(router, "GET", "/memberships", "").contains(r#""id":1"#)
+            assert request(router, "GET", "/memberships?size=1&page=1", "").contains(r#""total":1"#)
+            assert request(router, "GET", "/memberships?after=1", "").contains(r#""items":[]"#)
+            assert request(router, "GET", "/memberships?offset=2", "").contains(" 400 ")
+            assert request(router, "GET", "/memberships?size=101", "").contains(" 400 ")
+            assert request(router, "GET", "/memberships/1", "").contains(" 200 ")
+            assert request(router, "PUT", "/memberships/1", body).contains(" 200 ")
+            assert request(router, "DELETE", "/memberships/1", "").contains(" 204 ")
+            assert request(router, "GET", "/memberships/1", "").contains(" 404 ")
+        }
+    }
+}
+
+@derive(std.Json, sql.Row)
+pub struct Issue {
+    pub id: i64,
+    pub r#workspace_id: i64,
+    pub r#author_id: i64,
+    pub r#title: str,
+    pub r#body: str,
+    pub r#status: str,
+}
+
+@derive(std.Json)
+pub struct DraftIssue {
+    pub r#workspace_id: i64,
+    pub r#author_id: i64,
+    pub r#title: str,
+    pub r#body: str,
+    pub r#status: str,
+}
+
+// Domain operations have no HTTP dependency.
+pub fn list_issues() -> Vec<Issue> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM \"issues\" ORDER BY id LIMIT 100".query_as<Issue>()?
+}
+
+pub fn find_issues(id: i64) -> Option<Issue> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM \"issues\" WHERE id = $id".query_opt<Issue>()?
+}
+
+pub fn save_issues(id: Option<i64>, input: DraftIssue) -> Option<Issue> needs { sql.Db } fails { sql.Error } {
+    if !input.validate().errors.is_empty() { fail sql.Error.Constraint }
+    let v_workspace_id = input.r#workspace_id
+    let v_author_id = input.r#author_id
+    let v_title = input.r#title.clone()
+    let v_body = input.r#body.clone()
+    let v_status = input.r#status.clone()
+    if id is .Some(key) {
+        return sql"UPDATE \"issues\" SET \"workspace_id\" = $v_workspace_id, \"author_id\" = $v_author_id, \"title\" = $v_title, \"body\" = $v_body, \"status\" = $v_status WHERE id = $key RETURNING *".returning_opt<Issue>()?
+    }
+    .Some(sql"INSERT INTO \"issues\"(\"workspace_id\", \"author_id\", \"title\", \"body\", \"status\") VALUES($v_workspace_id, $v_author_id, $v_title, $v_body, $v_status) RETURNING *".returning_one<Issue>()?)
+}
+
+pub fn delete_issues(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM \"issues\" WHERE id = $id".exec()? > 0
+}
+
+priv fn handle_issues(req: http.Request, action: u32) -> http.Response
+    needs { sql.Db } fails { sql.Error }
+{
+    if action == 0 { let q = IssueQuery {}; return q.collection(req,collection_issues())? }
+    let id: i64 = 0
+    if action >= 2 {
+        let .Some(raw) = req.param(0) else { return bad_id() }
+        id = std.num.parse_i64(raw) ?? 0
+        if id <= 0 { return bad_id() }
+    }
+    if action == 2 {
+        let .Some(row) = find_issues(id)? else { return missing() }
+        return http.Response.json(200, row)
+    }
+    if action == 4 {
+        if !delete_issues(id)? { return missing() }
+        return http.Response.empty(204)
+    }
+    let input = std.json.decode_bytes<DraftIssue>(req.body_bytes())
+        ?? return http.Response.error_json(400, "invalid_body", "Expected workspace_id:Workspace, author_id:integer, title:string, body:string, status:string")
+    let errors = input.validate()
+    if !errors.errors.is_empty() { return errors.response() }
+    let key: Option<i64> = if action == 1 { .None } else { .Some(id) }
+    let .Some(saved) = save_issues(key, input)? else { return missing() }
+    http.Response.json(if action == 1 { 201 } else { 200 }, saved)
+}
+
+test "Issue resource lifecycle" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        migrate()?
+        let router = http.Router.compile(endpoints().view_of())?
+        provide { RainApp } {
+            let seeded_workspaces = request(router, "POST", "/workspaces", r#"{"name":"Rain","owner_id":42}"#)
+            if seeded_workspaces.contains(" 422 ") { return }
+            assert seeded_workspaces.contains(" 201 ")
+            let seeded_memberships = request(router, "POST", "/memberships", r#"{"workspace_id":1,"account_id":42,"role":"Rain"}"#)
+            if seeded_memberships.contains(" 422 ") { return }
+            assert seeded_memberships.contains(" 201 ")
+            let body = r#"{"workspace_id":1,"author_id":42,"title":"Rain","body":"Rain","status":"Rain"}"#
+            assert request(router, "POST", "/issues", "{}").contains(" 400 ")
+            let created = request(router, "POST", "/issues", body)
+            if created.contains(" 422 ") { return }
+            assert created.contains(" 201 ")
+            assert request(router, "GET", "/issues", "").contains(r#""id":1"#)
+            assert request(router, "GET", "/issues?size=1&page=1", "").contains(r#""total":1"#)
+            assert request(router, "GET", "/issues?after=1", "").contains(r#""items":[]"#)
+            assert request(router, "GET", "/issues?offset=2", "").contains(" 400 ")
+            assert request(router, "GET", "/issues?size=101", "").contains(" 400 ")
+            assert request(router, "GET", "/issues/1", "").contains(" 200 ")
+            assert request(router, "PUT", "/issues/1", body).contains(" 200 ")
+            assert request(router, "DELETE", "/issues/1", "").contains(" 204 ")
+            assert request(router, "GET", "/issues/1", "").contains(" 404 ")
+        }
+    }
+}
+
+@derive(std.Json, sql.Row)
+pub struct Comment {
+    pub id: i64,
+    pub r#issue_id: i64,
+    pub r#author_id: i64,
+    pub r#body: str,
+}
+
+@derive(std.Json)
+pub struct DraftComment {
+    pub r#issue_id: i64,
+    pub r#author_id: i64,
+    pub r#body: str,
+}
+
+// Domain operations have no HTTP dependency.
+pub fn list_comments() -> Vec<Comment> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM \"comments\" ORDER BY id LIMIT 100".query_as<Comment>()?
+}
+
+pub fn find_comments(id: i64) -> Option<Comment> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM \"comments\" WHERE id = $id".query_opt<Comment>()?
+}
+
+pub fn save_comments(id: Option<i64>, input: DraftComment) -> Option<Comment> needs { sql.Db } fails { sql.Error } {
+    if !input.validate().errors.is_empty() { fail sql.Error.Constraint }
+    let v_issue_id = input.r#issue_id
+    let v_author_id = input.r#author_id
+    let v_body = input.r#body.clone()
+    if id is .Some(key) {
+        return sql"UPDATE \"comments\" SET \"issue_id\" = $v_issue_id, \"author_id\" = $v_author_id, \"body\" = $v_body WHERE id = $key RETURNING *".returning_opt<Comment>()?
+    }
+    .Some(sql"INSERT INTO \"comments\"(\"issue_id\", \"author_id\", \"body\") VALUES($v_issue_id, $v_author_id, $v_body) RETURNING *".returning_one<Comment>()?)
+}
+
+pub fn delete_comments(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM \"comments\" WHERE id = $id".exec()? > 0
+}
+
+priv fn handle_comments(req: http.Request, action: u32) -> http.Response
+    needs { sql.Db } fails { sql.Error }
+{
+    if action == 0 { let q = CommentQuery {}; return q.collection(req,collection_comments())? }
+    let id: i64 = 0
+    if action >= 2 {
+        let .Some(raw) = req.param(0) else { return bad_id() }
+        id = std.num.parse_i64(raw) ?? 0
+        if id <= 0 { return bad_id() }
+    }
+    if action == 2 {
+        let .Some(row) = find_comments(id)? else { return missing() }
+        return http.Response.json(200, row)
+    }
+    if action == 4 {
+        if !delete_comments(id)? { return missing() }
+        return http.Response.empty(204)
+    }
+    let input = std.json.decode_bytes<DraftComment>(req.body_bytes())
+        ?? return http.Response.error_json(400, "invalid_body", "Expected issue_id:Issue, author_id:integer, body:string")
+    let errors = input.validate()
+    if !errors.errors.is_empty() { return errors.response() }
+    let key: Option<i64> = if action == 1 { .None } else { .Some(id) }
+    let .Some(saved) = save_comments(key, input)? else { return missing() }
+    http.Response.json(if action == 1 { 201 } else { 200 }, saved)
+}
+
+test "Comment resource lifecycle" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        migrate()?
+        let router = http.Router.compile(endpoints().view_of())?
+        provide { RainApp } {
+            let seeded_workspaces = request(router, "POST", "/workspaces", r#"{"name":"Rain","owner_id":42}"#)
+            if seeded_workspaces.contains(" 422 ") { return }
+            assert seeded_workspaces.contains(" 201 ")
+            let seeded_memberships = request(router, "POST", "/memberships", r#"{"workspace_id":1,"account_id":42,"role":"Rain"}"#)
+            if seeded_memberships.contains(" 422 ") { return }
+            assert seeded_memberships.contains(" 201 ")
+            let seeded_issues = request(router, "POST", "/issues", r#"{"workspace_id":1,"author_id":42,"title":"Rain","body":"Rain","status":"Rain"}"#)
+            if seeded_issues.contains(" 422 ") { return }
+            assert seeded_issues.contains(" 201 ")
+            let body = r#"{"issue_id":1,"author_id":42,"body":"Rain"}"#
+            assert request(router, "POST", "/comments", "{}").contains(" 400 ")
+            let created = request(router, "POST", "/comments", body)
+            if created.contains(" 422 ") { return }
+            assert created.contains(" 201 ")
+            assert request(router, "GET", "/comments", "").contains(r#""id":1"#)
+            assert request(router, "GET", "/comments?size=1&page=1", "").contains(r#""total":1"#)
+            assert request(router, "GET", "/comments?after=1", "").contains(r#""items":[]"#)
+            assert request(router, "GET", "/comments?offset=2", "").contains(" 400 ")
+            assert request(router, "GET", "/comments?size=101", "").contains(" 400 ")
+            assert request(router, "GET", "/comments/1", "").contains(" 200 ")
+            assert request(router, "PUT", "/comments/1", body).contains(" 200 ")
+            assert request(router, "DELETE", "/comments/1", "").contains(" 204 ")
+            assert request(router, "GET", "/comments/1", "").contains(" 404 ")
+        }
+    }
+}
+
+pub fn parent_memberships_workspace_id(row: Membership) -> Option<Workspace> needs { sql.Db } fails { sql.Error } {
+    find_workspaces(row.r#workspace_id)?
+}
+
+pub fn memberships_by_workspace_id(id: i64) -> Vec<Membership> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM \"memberships\" WHERE \"workspace_id\" = $id ORDER BY id DESC LIMIT 100".query_as<Membership>()?
+}
+
+priv fn handle_parent_memberships_workspace_id(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(raw) = req.param(0) else { return bad_id() }
+    let id = std.num.parse_i64(raw) ?? 0
+    if id <= 0 { return bad_id() }
+    let .Some(row) = find_memberships(id)? else { return missing() }
+    let .Some(parent) = parent_memberships_workspace_id(row)? else { return missing() }
+    http.Response.json(200, parent)
+}
+
+priv fn handle_memberships_by_workspace_id(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(raw) = req.param(0) else { return bad_id() }
+    let id = std.num.parse_i64(raw) ?? 0
+    if id <= 0 { return bad_id() }
+    if find_workspaces(id)?.is_none() { return missing() }
+    let q = MembershipQuery {}
+    q.eq_workspace_id(id)
+    q.collection(req,collection_memberships())?
+}
+
+pub fn parent_issues_workspace_id(row: Issue) -> Option<Workspace> needs { sql.Db } fails { sql.Error } {
+    find_workspaces(row.r#workspace_id)?
+}
+
+pub fn issues_by_workspace_id(id: i64) -> Vec<Issue> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM \"issues\" WHERE \"workspace_id\" = $id ORDER BY id DESC LIMIT 100".query_as<Issue>()?
+}
+
+priv fn handle_parent_issues_workspace_id(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(raw) = req.param(0) else { return bad_id() }
+    let id = std.num.parse_i64(raw) ?? 0
+    if id <= 0 { return bad_id() }
+    let .Some(row) = find_issues(id)? else { return missing() }
+    let .Some(parent) = parent_issues_workspace_id(row)? else { return missing() }
+    http.Response.json(200, parent)
+}
+
+priv fn handle_issues_by_workspace_id(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(raw) = req.param(0) else { return bad_id() }
+    let id = std.num.parse_i64(raw) ?? 0
+    if id <= 0 { return bad_id() }
+    if find_workspaces(id)?.is_none() { return missing() }
+    let q = IssueQuery {}
+    q.eq_workspace_id(id)
+    q.collection(req,collection_issues())?
+}
+
+pub fn parent_comments_issue_id(row: Comment) -> Option<Issue> needs { sql.Db } fails { sql.Error } {
+    find_issues(row.r#issue_id)?
+}
+
+pub fn comments_by_issue_id(id: i64) -> Vec<Comment> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM \"comments\" WHERE \"issue_id\" = $id ORDER BY id DESC LIMIT 100".query_as<Comment>()?
+}
+
+priv fn handle_parent_comments_issue_id(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(raw) = req.param(0) else { return bad_id() }
+    let id = std.num.parse_i64(raw) ?? 0
+    if id <= 0 { return bad_id() }
+    let .Some(row) = find_comments(id)? else { return missing() }
+    let .Some(parent) = parent_comments_issue_id(row)? else { return missing() }
+    http.Response.json(200, parent)
+}
+
+priv fn handle_comments_by_issue_id(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error } {
+    let .Some(raw) = req.param(0) else { return bad_id() }
+    let id = std.num.parse_i64(raw) ?? 0
+    if id <= 0 { return bad_id() }
+    if find_issues(id)?.is_none() { return missing() }
+    let q = CommentQuery {}
+    q.eq_issue_id(id)
+    q.collection(req,collection_comments())?
+}
+
+priv fn bad_id() -> http.Response {
+    http.Response.error_json(400, "invalid_id", "Expected a positive integer")
+}
+
+priv fn missing() -> http.Response {
+    http.Response.error_json(404, "not_found", "Record not found")
+}
+
+priv fn request(router: http.Router, method: str, path: str, body: str) -> str needs { http.App } {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str("$method $path HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n$body")
+    let scan: u64 = 0
+    let .Whole { req } = http.next_request(rx.view_of(), mut scan, 65536) else { return "" }
+    let app_req = http.Request.from_wire(req, move rx)
+    let tx = std.bytes.Bytes.new()
+    let _ = http.response_service(router, mut app_req, b"", mut tx)
+    std.bytes.to_str(tx.view_of()) ?? ""
+}
+
+test "contract is available offline" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, RainApp } {
+        let router = http.Router.compile(endpoints().view_of())?
+        assert request(router, "GET", "/openapi.json", "").contains(contract())
+    }
+}

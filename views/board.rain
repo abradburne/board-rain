@@ -1,0 +1,29 @@
+<main style="max-width:760px;margin:6vh auto;padding:0 24px;font-family:system-ui,sans-serif">
+<header style="display:flex;align-items:center;justify-content:space-between;gap:16px;border-bottom:1px solid #e2e8f0;padding-bottom:16px">
+<div>
+<h1 style="margin:0;font-size:28px">Issue Tracker Board</h1>
+<p style="margin:4px 0 0;color:#475569">Signed in as {@name}</p>
+</div>
+{+logout}
+</header>
+<section style="display:flex;gap:16px;margin:24px 0">
+<div style="flex:1;padding:16px;border:1px solid #e2e8f0;border-radius:10px">
+<div style="font-size:13px;color:#64748b">Workspaces</div>
+<strong style="font-size:24px">{@workspace_count}</strong>
+</div>
+<div style="flex:1;padding:16px;border:1px solid #e2e8f0;border-radius:10px">
+<div style="font-size:13px;color:#64748b">Active Tickets</div>
+<strong style="font-size:24px">{@open_ticket_count}</strong>
+</div>
+</section>
+<section>
+<h2 style="font-size:18px;margin-bottom:8px">API Endpoints</h2>
+<ul>
+<li><code>GET /workspaces</code> &middot; <code>POST /workspaces</code></li>
+<li><code>POST /workspaces/{id}/members</code></li>
+<li><code>GET /workspaces/{id}/tickets</code> &middot; <code>POST /workspaces/{id}/tickets</code></li>
+<li><code>PUT /tickets/{id}</code></li>
+<li><code>GET /tickets/{id}/comments</code> &middot; <code>POST /tickets/{id}/comments</code></li>
+</ul>
+</section>
+</main>

@@ -1,0 +1,13 @@
+// Rain vertical slice for GET /workspaces (listWorkspaces)
+namespace app
+
+priv fn allow_listWorkspaces(_user: Principal, _req: http.Request) -> bool needs { sql.Db } fails { sql.Error } {
+    true
+}
+
+priv fn handle_listWorkspaces(_user: Principal, req: http.Request) -> http.Response needs { Authorized, Cookies, Trace, sql.Db, Live, std.sys.Clock } fails { sql.Error } {
+    let actor_id = Authorized.actor().id
+    let q = WorkspaceQuery {}
+    q.filter(sql"id IN (SELECT \"workspace_id\" FROM \"memberships\" WHERE \"account_id\" = $actor_id)")
+    q.collection(req, collection_op_listWorkspaces())?
+}

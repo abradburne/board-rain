@@ -1,0 +1,25 @@
+namespace app
+
+priv fn validate_model(change: Change, mut errors: Validation) {
+    match change {
+        .ForWorkspace(w) => {
+            errors.require("name", !w.r#name.trim().is_empty(), "required")
+            errors.length("name", w.r#name, 1, 120)
+        },
+        .ForMembership(m) => {
+            errors.require("role", valid_member_role(m.r#role), "invalid_role")
+        },
+        .ForIssue(t) => {
+            errors.require("title", !t.r#title.trim().is_empty(), "required")
+            errors.length("title", t.r#title, 1, 200)
+            errors.require("body", !t.r#body.trim().is_empty(), "required")
+            errors.length("body", t.r#body, 1, 10000)
+            errors.require("status", valid_ticket_status(t.r#status), "invalid_status")
+        },
+        .ForComment(c) => {
+            errors.require("body", !c.r#body.trim().is_empty(), "required")
+            errors.length("body", c.r#body, 1, 10000)
+        },
+        .Empty => {},
+    }
+}

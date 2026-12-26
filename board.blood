@@ -1,0 +1,69 @@
+namespace app
+
+priv fn valid_ticket_status(status: str) -> bool {
+    let s = status.trim()
+    s == "open" || s == "in_progress" || s == "done"
+}
+
+priv fn valid_member_role(role: str) -> bool {
+    role == "owner" || role == "member"
+}
+
+priv fn is_workspace_member(workspace_id: i64, account_id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS(SELECT 1 FROM \"memberships\" WHERE \"workspace_id\" = $workspace_id AND \"account_id\" = $account_id)".scalar<i64>()? == 1
+}
+
+priv fn is_workspace_owner(workspace_id: i64, account_id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS(SELECT 1 FROM \"memberships\" WHERE \"workspace_id\" = $workspace_id AND \"account_id\" = $account_id AND \"role\" = 'owner')".scalar<i64>()? == 1
+}
+
+priv fn issue_workspace_id(issue_id: i64) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT \"workspace_id\" FROM \"issues\" WHERE id = $issue_id".scalar_opt<i64>()?
+}
+
+priv fn is_issue_member(issue_id: i64, account_id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some(workspace_id) = issue_workspace_id(issue_id)? else { return false }
+    is_workspace_member(workspace_id, account_id)?
+}
+
+priv fn workspace_member_accounts(workspace_id: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let q = MembershipQuery {}
+    q.eq_workspace_id(workspace_id)
+    q.page(256, 0)?
+    let rows = q.all()?
+    let accounts: Vec<i64> = []
+    for row in rows {
+        accounts.push(row.r#account_id)
+    }
+    accounts
+}
+
+// Compile-time Authorized capability helpers: cannot be called outside an authorized route.
+priv fn require_authorized_workspace_member(workspace_id: i64) -> bool needs { Authorized, sql.Db } fails { sql.Error } {
+    is_workspace_member(workspace_id, Authorized.actor().id)?
+}
+
+priv fn require_authorized_workspace_owner(workspace_id: i64) -> bool needs { Authorized, sql.Db } fails { sql.Error } {
+    is_workspace_owner(workspace_id, Authorized.actor().id)?
+}
+
+priv fn authorized_workspace_issue(issue_id: i64) -> Option<Issue> needs { Authorized, sql.Db } fails { sql.Error } {
+    let q = IssueQuery {}
+    q.eq_id(issue_id)
+    let .Some(issue) = q.first()? else { return .None }
+    if !is_workspace_member(issue.r#workspace_id, Authorized.actor().id)? { return .None }
+    .Some(issue)
+}
+
+priv fn authorized_notify_workspace(workspace_id: i64) needs { Authorized, sql.Db } fails { sql.Error } {
+    let accounts = workspace_member_accounts(workspace_id)?
+    let actor_id = Authorized.actor().id
+    if !accounts.contains(actor_id) { accounts.push(actor_id) }
+    live_change([workspace_id], accounts)?
+}
+
+priv fn user_workspaces_summary(account_id: i64) -> (i64, i64) needs { sql.Db } fails { sql.Error } {
+    let ws_count = sql"SELECT COUNT(*) FROM \"memberships\" WHERE \"account_id\" = $account_id".scalar<i64>()?
+    let open_tickets = sql"SELECT COUNT(*) FROM \"issues\" i JOIN \"memberships\" m ON m.\"workspace_id\" = i.\"workspace_id\" WHERE m.\"account_id\" = $account_id AND i.\"status\" != 'done'".scalar<i64>()?
+    (ws_count, open_tickets)
+}

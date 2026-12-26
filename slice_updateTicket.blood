@@ -1,0 +1,37 @@
+// Rain vertical slice for PUT /tickets/{id} (updateTicket)
+namespace app
+
+@derive(std.Json)
+priv struct Req_updateTicket {
+    title: str,
+    body: str,
+    status: str,
+}
+
+priv fn allow_updateTicket(user: Principal, _req: http.Request, id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    is_issue_member(id, user.id)?
+}
+
+priv fn handle_updateTicket(_user: Principal, req: http.Request, id: i64) -> http.Response needs { Authorized, Cookies, Trace, sql.Db, Live, std.sys.Clock } fails { sql.Error } {
+    let .Some(existing) = authorized_workspace_issue(id)? else { return missing() }
+    let input = std.json.decode_bytes<Req_updateTicket>(req.body_bytes()) ?? return http.Response.error_json(400, "invalid_body", "Invalid JSON body")
+    let draft = DraftIssue {
+        r#workspace_id: existing.r#workspace_id,
+        r#author_id: existing.r#author_id,
+        r#title: input.title.trim().clone(),
+        r#body: input.body.trim().clone(),
+        r#status: input.status.trim().clone(),
+    }
+    let errors = draft.validate()
+    if !errors.errors.is_empty() { return errors.response() }
+    let workspace_id = existing.r#workspace_id
+    let updated = sql.tx_write(|mut tx: sql.Tx| -> Option<Issue> {
+        provide { sql.InTx(tx.id()) } {
+            let .Some(row) = save_issues(.Some(id), draft.clone())? else { return .None }
+            authorized_notify_workspace(workspace_id)?
+            .Some(row)
+        }
+    })?
+    let .Some(row) = updated else { return missing() }
+    http.Response.json(200, row)
+}

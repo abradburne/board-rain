@@ -1,0 +1,13 @@
+// Rain vertical slice for GET /tickets/{id}/comments (listComments)
+namespace app
+
+priv fn allow_listComments(user: Principal, _req: http.Request, id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    is_issue_member(id, user.id)?
+}
+
+priv fn handle_listComments(_user: Principal, req: http.Request, id: i64) -> http.Response needs { Authorized, Cookies, Trace, sql.Db, Live, std.sys.Clock } fails { sql.Error } {
+    let .Some(_issue) = authorized_workspace_issue(id)? else { return missing() }
+    let q = CommentQuery {}
+    q.eq_issue_id(id)
+    q.collection(req, collection_op_listComments())?
+}

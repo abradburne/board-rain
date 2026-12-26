@@ -1,0 +1,216 @@
+namespace app
+
+priv fn as_user_keyed(cookie: str, method: http.Method, path: str, body: str, key: str) -> http.TestRes needs { http.App } {
+    let req = http.TestReq.new(method, path)
+        .header("Cookie", cookie)
+        .header("X-CSRF-Token", csrf_token(cookie_value(cookie, "rain_session"), ""))
+        .header("Idempotency-Key", key)
+        .header("Content-Type", "application/json")
+        .body_text(body)
+    http.call_req(req)
+}
+
+test "board owner and member happy path with workspace isolation" {
+    provide { WebTests } {
+        install_runtime()?
+        let owner = test_session("Owner")?
+        let member = test_session("Member")?
+        let outsider = test_session("Outsider")?
+
+        // Owner creates workspace
+        let ws_res = as_user(owner, .Post, "/workspaces", r#"{"name":"Core Platform"}"#)
+        assert ws_res.status == 201
+        let ws = std.json.decode_bytes<Workspace>(ws_res.body.view_of())?
+        assert ws.r#name == "Core Platform"
+
+        // Owner creates a second workspace to test tenant isolation
+        let ws2_res = as_user(owner, .Post, "/workspaces", r#"{"name":"Secret Ops"}"#)
+        assert ws2_res.status == 201
+        let ws2 = std.json.decode_bytes<Workspace>(ws2_res.body.view_of())?
+
+        // Owner sees 2 workspaces, outsider sees 0
+        let owner_list = as_user(owner, .Get, "/workspaces")
+        assert owner_list.status == 200
+        let owner_page = std.json.decode_bytes<WorkspacePage>(owner_list.body.view_of())?
+        assert owner_page.items.len() == 2
+
+        let outsider_list = as_user(outsider, .Get, "/workspaces")
+        assert outsider_list.status == 200
+        let outsider_page = std.json.decode_bytes<WorkspacePage>(outsider_list.body.view_of())?
+        assert outsider_page.items.len() == 0
+
+        // Owner adds member (account id 2) to ws 1 only
+        let add_res = as_user(owner, .Post, "/workspaces/${ws.id}/members", r#"{"account_id":2,"role":"member"}"#)
+        assert add_res.status == 201
+
+        // Member sees only ws 1
+        let member_list = as_user(member, .Get, "/workspaces")
+        assert member_list.status == 200
+        let member_page = std.json.decode_bytes<WorkspacePage>(member_list.body.view_of())?
+        assert member_page.items.len() == 1
+        assert member_page.items[0].id == ws.id
+
+        // Member cannot add another member (owner-only)
+        let member_add = as_user(member, .Post, "/workspaces/${ws.id}/members", r#"{"account_id":3,"role":"member"}"#)
+        assert member_add.status == 403
+
+        // Member creates a ticket in ws 1
+        let t1_res = as_user(member, .Post, "/workspaces/${ws.id}/tickets", r#"{"title":"Fix login bug","body":"Session expires early","status":"open"}"#)
+        assert t1_res.status == 201
+        let t1 = std.json.decode_bytes<Issue>(t1_res.body.view_of())?
+        assert t1.r#workspace_id == ws.id
+
+        // Owner creates a ticket in ws 2 (should never leak to ws 1)
+        let t2_res = as_user(owner, .Post, "/workspaces/${ws2.id}/tickets", r#"{"title":"Secret ticket","body":"Top secret","status":"open"}"#)
+        assert t2_res.status == 201
+
+        // Member updates ticket t1
+        let upd_res = as_user(member, .Put, "/tickets/${t1.id}", r#"{"title":"Fix login bug","body":"Root cause found","status":"in_progress"}"#)
+        assert upd_res.status == 200
+        let updated = std.json.decode_bytes<Issue>(upd_res.body.view_of())?
+        assert updated.r#status == "in_progress"
+
+        // Member comments on ticket t1 and lists comments
+        let c1_res = as_user(member, .Post, "/tickets/${t1.id}/comments", r#"{"body":"PR is up for review"}"#)
+        assert c1_res.status == 201
+        let comments_res = as_user(owner, .Get, "/tickets/${t1.id}/comments")
+        assert comments_res.status == 200
+        let comments_page = std.json.decode_bytes<CommentPage>(comments_res.body.view_of())?
+        assert comments_page.items.len() == 1
+        assert comments_page.items[0].r#body == "PR is up for review"
+
+        // Signed-in HTML board page renders workspace & ticket counts
+        let html_res = as_user(member, .Get, "/")
+        assert html_res.status == 200
+        assert html_res.body_text()?.contains("Issue Tracker Board")
+        assert html_res.body_text()?.contains("Member")
+    }
+}
+
+test "board denies anonymous, outsider, and suspended accounts" {
+    provide { WebTests } {
+        install_runtime()?
+        let owner = test_session("OwnerSec")?
+        let member = test_session("MemberSec")?
+        let outsider = test_session("OutsiderSec")?
+
+        let ws_res = as_user(owner, .Post, "/workspaces", r#"{"name":"Private"}"#)
+        assert ws_res.status == 201
+        let ws = std.json.decode_bytes<Workspace>(ws_res.body.view_of())?
+        assert as_user(owner, .Post, "/workspaces/${ws.id}/members", r#"{"account_id":2,"role":"member"}"#).status == 201
+        let t_res = as_user(owner, .Post, "/workspaces/${ws.id}/tickets", r#"{"title":"Private issue","body":"Details","status":"open"}"#)
+        assert t_res.status == 201
+        let ticket = std.json.decode_bytes<Issue>(t_res.body.view_of())?
+
+        // Anonymous gets 401 on protected routes
+        assert http.call_req(http.TestReq.new(.Get, "/workspaces")).status == 401
+        assert http.call_req(http.TestReq.new(.Get, "/workspaces/${ws.id}/tickets")).status == 401
+        assert http.call_req(http.TestReq.new(.Get, "/tickets/${ticket.id}/comments")).status == 401
+
+        // Outsider gets 403 on all workspace and ticket routes
+        assert as_user(outsider, .Post, "/workspaces/${ws.id}/members", r#"{"account_id":3,"role":"member"}"#).status == 403
+        assert as_user(outsider, .Post, "/workspaces/${ws.id}/tickets", r#"{"title":"Hack","body":"Nope","status":"open"}"#).status == 403
+        assert as_user(outsider, .Get, "/workspaces/${ws.id}/tickets").status == 403
+        assert as_user(outsider, .Put, "/tickets/${ticket.id}", r#"{"title":"Hack","body":"Nope","status":"done"}"#).status == 403
+        assert as_user(outsider, .Post, "/tickets/${ticket.id}/comments", r#"{"body":"Nope"}"#).status == 403
+        assert as_user(outsider, .Get, "/tickets/${ticket.id}/comments").status == 403
+
+        // Suspended member is immediately denied (401)
+        manage_access("suspend", 2)?
+        assert as_user(member, .Get, "/workspaces/${ws.id}/tickets").status == 401
+        assert as_user(member, .Post, "/tickets/${ticket.id}/comments", r#"{"body":"After suspend"}"#).status == 401
+    }
+}
+
+test "board enforces idempotency replay and conflict" {
+    provide { WebTests } {
+        install_runtime()?
+        let owner = test_session("OwnerIdem")?
+
+        // Duplicate workspace POST replays with Idempotency-Replayed: true
+        let w1 = as_user_keyed(owner, .Post, "/workspaces", r#"{"name":"Idem WS"}"#, "ws-idempotency-key-0001")
+        assert w1.status == 201
+        let w2 = as_user_keyed(owner, .Post, "/workspaces", r#"{"name":"Idem WS"}"#, "ws-idempotency-key-0001")
+        assert w2.status == 201
+        assert w2.header("Idempotency-Replayed") == .Some("true")
+        assert w1.body == w2.body
+
+        // Same key with different payload returns 409 conflict
+        let w_conflict = as_user_keyed(owner, .Post, "/workspaces", r#"{"name":"Different WS"}"#, "ws-idempotency-key-0001")
+        assert w_conflict.status == 409
+
+        let ws = std.json.decode_bytes<Workspace>(w1.body.view_of())?
+
+        // Duplicate ticket POST replays cleanly
+        let t1 = as_user_keyed(owner, .Post, "/workspaces/${ws.id}/tickets", r#"{"title":"Idem Ticket","body":"Body","status":"open"}"#, "tk-idempotency-key-0001")
+        assert t1.status == 201
+        let t2 = as_user_keyed(owner, .Post, "/workspaces/${ws.id}/tickets", r#"{"title":"Idem Ticket","body":"Body","status":"open"}"#, "tk-idempotency-key-0001")
+        assert t2.status == 201
+        assert t2.header("Idempotency-Replayed") == .Some("true")
+        assert t1.body == t2.body
+
+        let ticket = std.json.decode_bytes<Issue>(t1.body.view_of())?
+
+        // Duplicate comment POST replays cleanly
+        let c1 = as_user_keyed(owner, .Post, "/tickets/${ticket.id}/comments", r#"{"body":"Idem Comment"}"#, "cm-idempotency-key-0001")
+        assert c1.status == 201
+        let c2 = as_user_keyed(owner, .Post, "/tickets/${ticket.id}/comments", r#"{"body":"Idem Comment"}"#, "cm-idempotency-key-0001")
+        assert c2.status == 201
+        assert c2.header("Idempotency-Replayed") == .Some("true")
+        assert c1.body == c2.body
+    }
+}
+
+test "board validates input with 422 and filters/sorts ticket collections" {
+    provide { WebTests } {
+        install_runtime()?
+        let owner = test_session("OwnerFilter")?
+
+        // Invalid empty workspace name -> 422
+        assert as_user(owner, .Post, "/workspaces", r#"{"name":"   "}"#).status == 422
+
+        let ws_res = as_user(owner, .Post, "/workspaces", r#"{"name":"Roadmap"}"#)
+        assert ws_res.status == 201
+        let ws = std.json.decode_bytes<Workspace>(ws_res.body.view_of())?
+
+        // Invalid status, empty title, empty body -> 422
+        assert as_user(owner, .Post, "/workspaces/${ws.id}/tickets", r#"{"title":"Bad","body":"Desc","status":"archived"}"#).status == 422
+        assert as_user(owner, .Post, "/workspaces/${ws.id}/tickets", r#"{"title":"","body":"Desc","status":"open"}"#).status == 422
+        assert as_user(owner, .Post, "/workspaces/${ws.id}/tickets", r#"{"title":"No body","body":"  ","status":"open"}"#).status == 422
+
+        // Nonexistent account in addMember -> 422
+        assert as_user(owner, .Post, "/workspaces/${ws.id}/members", r#"{"account_id":999,"role":"member"}"#).status == 422
+
+        // Seed 3 tickets for filtering and sorting
+        let a = std.json.decode_bytes<Issue>(as_user(owner, .Post, "/workspaces/${ws.id}/tickets", r#"{"title":"Alpha auth","body":"B1","status":"open"}"#).body.view_of())?
+        let b = std.json.decode_bytes<Issue>(as_user(owner, .Post, "/workspaces/${ws.id}/tickets", r#"{"title":"Beta billing","body":"B2","status":"in_progress"}"#).body.view_of())?
+        let c = std.json.decode_bytes<Issue>(as_user(owner, .Post, "/workspaces/${ws.id}/tickets", r#"{"title":"Gamma auth","body":"B3","status":"done"}"#).body.view_of())?
+
+        // Empty comment body -> 422
+        assert as_user(owner, .Post, "/tickets/${a.id}/comments", r#"{"body":"  "}"#).status == 422
+
+        // Filter by eq_status=in_progress
+        let by_status = as_user(owner, .Get, "/workspaces/${ws.id}/tickets?eq_status=in_progress")
+        assert by_status.status == 200
+        let status_page = std.json.decode_bytes<IssuePage>(by_status.body.view_of())?
+        assert status_page.items.len() == 1
+        assert status_page.items[0].id == b.id
+
+        // Filter by contains_title=auth sorted by -id
+        let by_title = as_user(owner, .Get, "/workspaces/${ws.id}/tickets?contains_title=auth&sort=-id")
+        assert by_title.status == 200
+        let title_page = std.json.decode_bytes<IssuePage>(by_title.body.view_of())?
+        assert title_page.items.len() == 2
+        assert title_page.items[0].id == c.id
+        assert title_page.items[1].id == a.id
+
+        // Sort by status ascending (done < in_progress < open)
+        let by_sort = as_user(owner, .Get, "/workspaces/${ws.id}/tickets?sort=status")
+        assert by_sort.status == 200
+        let sort_page = std.json.decode_bytes<IssuePage>(by_sort.body.view_of())?
+        assert sort_page.items.len() == 3
+        assert sort_page.items[0].r#status == "done"
+        assert sort_page.items[1].r#status == "in_progress"
+        assert sort_page.items[2].r#status == "open"
+    }
+}
