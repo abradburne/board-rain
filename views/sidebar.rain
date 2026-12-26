@@ -1,0 +1,53 @@
+<aside class="sidebar">
+  <div class="sb-brand">
+    <div class="sb-mark">B</div>
+    <span class="sb-title">Board</span>
+    <span class="live-pill off" id="live-pill"><span class="live-dot"></span><span id="live-text">Connecting</span></span>
+  </div>
+
+  <div class="sb-section">
+    <div class="sb-label">
+      <span>Workspaces (<span id="ws-count-label">{@workspace_count:i64}</span>)</span>
+      <button class="icon-btn" id="btn-new-ws" title="New workspace">+</button>
+    </div>
+    <div class="ws-list" id="ws-list">
+      {#if has_workspaces}
+        {#each workspaces:Workspace as ws}
+          <button class="nav-item" data-ws-id="{@ws.id:i64}">
+            <span class="nav-dot dot-idle"></span>
+            <span>{@ws.name}</span>
+            <span class="nav-count">#{@ws.id:i64}</span>
+          </button>
+        {/each}
+      {#else}
+        <div class="ws-empty">No workspaces yet</div>
+      {/if}
+    </div>
+  </div>
+
+  <div class="sb-section">
+    <div class="sb-label"><span>Views</span></div>
+    <div class="filter-list" id="status-filters">
+      <button class="nav-item active" data-status="">All tickets <span class="nav-count" id="cnt-all">{@open_ticket_count:i64}</span></button>
+      <button class="nav-item" data-status="open"><span class="nav-dot dot-open"></span>Open <span class="nav-count" id="cnt-open">0</span></button>
+      <button class="nav-item" data-status="in_progress"><span class="nav-dot dot-in_progress"></span>In Progress <span class="nav-count" id="cnt-progress">0</span></button>
+      <button class="nav-item" data-status="done"><span class="nav-dot dot-done"></span>Done <span class="nav-count" id="cnt-done">0</span></button>
+    </div>
+  </div>
+
+  <div class="sb-section">
+    <div class="sb-label"><span>Team</span></div>
+    <button class="nav-item" id="btn-add-member">+ Invite member by ID</button>
+  </div>
+
+  <div class="sb-footer">
+    <div class="user-row">
+      <div class="avatar" id="user-avatar">U</div>
+      <div class="user-meta">
+        <div class="user-name" id="user-name">{@name}</div>
+        <div class="user-id" id="user-id">Account #{@account_id:i64}</div>
+      </div>
+    </div>
+    <div class="logout-wrap">{+logout}</div>
+  </div>
+</aside>

@@ -23,7 +23,7 @@ priv fn handle_createWorkspace(user: Principal, req: http.Request) -> http.Respo
             tx,
             actor,
             req,
-            || -> str { clean_name.clone() },
+            || -> str { write_input([clean_name.clone()]) },
             || -> WriteResult<Workspace> {
                 provide { sql.InTx(tx_id) } {
                     let .Some(ws) = save_workspaces(.None, draft.clone())? else { fail sql.Error.Internal }

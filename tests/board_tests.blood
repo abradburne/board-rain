@@ -65,8 +65,10 @@ test "board owner and member happy path with workspace isolation" {
         assert t2_res.status == 201
 
         // Member updates ticket t1
-        let upd_res = as_user(member, .Put, "/tickets/${t1.id}", r#"{"title":"Fix login bug","body":"Root cause found","status":"in_progress"}"#)
+        let upd_res = as_user(member, .Put, "/tickets/${t1.id}", r#"{"previous_title":"Fix login bug","previous_body":"Session expires early","previous_status":"open","title":"Fix login bug","body":"Root cause found","status":"in_progress"}"#)
         assert upd_res.status == 200
+        let stale = as_user(member,.Put,"/tickets/${t1.id}",r#"{"previous_title":"Fix login bug","previous_body":"Session expires early","previous_status":"open","title":"Fix login bug","body":"Session expires early","status":"done"}"#)
+        assert stale.status == 409
         let updated = std.json.decode_bytes<Issue>(upd_res.body.view_of())?
         assert updated.r#status == "in_progress"
 
@@ -79,11 +81,18 @@ test "board owner and member happy path with workspace isolation" {
         assert comments_page.items.len() == 1
         assert comments_page.items[0].r#body == "PR is up for review"
 
-        // Signed-in HTML board page renders workspace & ticket counts
+        // Signed-in HTML board page renders SSR workspaces, typed counts, and external assets
         let html_res = as_user(member, .Get, "/")
         assert html_res.status == 200
-        assert html_res.body_text()?.contains("Issue Tracker Board")
-        assert html_res.body_text()?.contains("Member")
+        let body = html_res.body_text()?
+        assert body.contains("Issue Tracker Board")
+        assert body.contains("Member")
+        assert body.contains("Account #2")
+        assert body.contains("Core Platform")
+        assert body.contains("data-ws-id=\"${ws.id}\"")
+        assert !body.contains("Secret Ops")
+        assert body.contains("/assets/board.css")
+        assert body.contains("/assets/board.js")
     }
 }
 
@@ -142,12 +151,18 @@ test "board enforces idempotency replay and conflict" {
         let ws = std.json.decode_bytes<Workspace>(w1.body.view_of())?
 
         // Duplicate ticket POST replays cleanly
+        let before_ticket = live_sequence()?
         let t1 = as_user_keyed(owner, .Post, "/workspaces/${ws.id}/tickets", r#"{"title":"Idem Ticket","body":"Body","status":"open"}"#, "tk-idempotency-key-0001")
         assert t1.status == 201
         let t2 = as_user_keyed(owner, .Post, "/workspaces/${ws.id}/tickets", r#"{"title":"Idem Ticket","body":"Body","status":"open"}"#, "tk-idempotency-key-0001")
         assert t2.status == 201
         assert t2.header("Idempotency-Replayed") == .Some("true")
         assert t1.body == t2.body
+        assert live_sequence()? == before_ticket + 1
+        assert sql"SELECT count(*) FROM issues".scalar<i64>()? == 1
+        let path = "/workspaces/${ws.id}/tickets"
+        assert as_user_keyed(owner,.Post,path,r#"{"title":"a|b","body":"c","status":"open"}"#,"ticket-field-boundaries").status == 201
+        assert as_user_keyed(owner,.Post,path,r#"{"title":"a","body":"b|c","status":"open"}"#,"ticket-field-boundaries").status == 409
 
         let ticket = std.json.decode_bytes<Issue>(t1.body.view_of())?
 
@@ -212,5 +227,13 @@ test "board validates input with 422 and filters/sorts ticket collections" {
         assert sort_page.items[0].r#status == "done"
         assert sort_page.items[1].r#status == "in_progress"
         assert sort_page.items[2].r#status == "open"
+    }
+}
+
+test "numeric workspace topics always require membership" {
+    provide { WebTests } {
+        install_runtime()?
+        let _ = test_session("Owner")?
+        assert !web_subscribe(Principal { id:1,name:"Owner" },1)?
     }
 }

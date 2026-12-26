@@ -25,7 +25,7 @@ priv fn handle_createComment(user: Principal, req: http.Request, id: i64) -> htt
             tx,
             actor,
             req,
-            || -> str { "$id|$clean_body" },
+            || -> str { write_input([std.text.show(id),clean_body.clone()]) },
             || -> WriteResult<Comment> {
                 provide { sql.InTx(tx_id) } {
                     let .Some(comment) = save_comments(.None, draft.clone())? else { fail sql.Error.Internal }

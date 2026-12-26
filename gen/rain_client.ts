@@ -4,7 +4,7 @@ export class RainError extends Error {
   readonly data: unknown
   readonly requestId: string | null
   constructor(status: number, data: unknown, requestId: string | null = null) {
-    super('Rain HTTP ' + status)
+    super((data && typeof data === 'object' && 'message' in data && typeof data.message === 'string') ? data.message : 'Rain HTTP ' + status)
     this.status = status
     this.data = data
     this.requestId = requestId
@@ -89,6 +89,11 @@ export function collectionQuery(query: Record<string, string | number | boolean 
   return text ? '?' + text : ''
 }
 
+export function isLiveChange(data: unknown): boolean {
+  if (typeof data !== 'string') return false
+  try { return JSON.parse(data)?.event === 'changed' }
+  catch { return false }
+}
 export type LiveTopic = number | 'me'
 function liveTopics(input: LiveTopic | readonly LiveTopic[]): string {
   const topics = Array.isArray(input) ? input : [input]
@@ -127,7 +132,7 @@ export const api = {
   addMember: (id: number, body: { "account_id": number; "role": string }) => send<{ "id": number; "workspace_id": number; "account_id": number; "role": string }>('POST', paths.addMember(id), body),
   createTicket: (id: number, body: { "title": string; "body": string; "status": string }, idempotencyKey?: WriteKey) => send<{ "id": number; "workspace_id": number; "author_id": number; "title": string; "body": string; "status": string }>('POST', paths.createTicket(id), body, false, undefined, idempotencyKey),
   listTickets: (id: number, query?: { size?: number; page?: number; before?: number; after?: number; sort?: "-id" | "id" | "status"; eq_status?: string; contains_title?: string } & PageDirection) => send<{ "items": Array<{ "id": number; "workspace_id": number; "author_id": number; "title": string; "body": string; "status": string }>; "meta": { "size": number; "sort": string; "previous": string; "next": string; "page": number; "total": number; "pages": number; "base": string } }>('GET', paths.listTickets(id, query)),
-  updateTicket: (id: number, body: { "title": string; "body": string; "status": string }) => send<{ "id": number; "workspace_id": number; "author_id": number; "title": string; "body": string; "status": string }>('PUT', paths.updateTicket(id), body),
+  updateTicket: (id: number, body: { "previous_title": string; "previous_body": string; "previous_status": string; "title": string; "body": string; "status": string }) => send<{ "id": number; "workspace_id": number; "author_id": number; "title": string; "body": string; "status": string }>('PUT', paths.updateTicket(id), body),
   createComment: (id: number, body: { "body": string }, idempotencyKey?: WriteKey) => send<{ "id": number; "issue_id": number; "author_id": number; "body": string }>('POST', paths.createComment(id), body, false, undefined, idempotencyKey),
   listComments: (id: number, query?: { size?: number; page?: number; before?: number; after?: number; sort?: "id" | "-id" } & PageDirection) => send<{ "items": Array<{ "id": number; "issue_id": number; "author_id": number; "body": string }>; "meta": { "size": number; "sort": string; "previous": string; "next": string; "page": number; "total": number; "pages": number; "base": string } }>('GET', paths.listComments(id, query)),
 } as const

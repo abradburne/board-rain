@@ -1,0 +1,37 @@
+<div class="backdrop" id="modal-ws" role="dialog" aria-modal="true" aria-labelledby="modal-ws-title">
+  <div class="modal">
+    <div class="modal-head"><h2 id="modal-ws-title">Create workspace</h2><button class="icon-btn" data-close="modal-ws">&times;</button></div>
+    <form id="form-ws">
+      <div class="field"><label for="ws-name-input">Workspace name</label><input id="ws-name-input" maxlength="80" placeholder="e.g. Core Platform" required></div>
+      <div class="err-msg" id="ws-err"></div>
+      <div class="modal-actions"><button type="button" class="btn-secondary" data-close="modal-ws">Cancel</button><button type="submit" class="btn-primary">Create workspace</button></div>
+    </form>
+  </div>
+</div>
+
+<div class="backdrop" id="modal-ticket" role="dialog" aria-modal="true" aria-labelledby="modal-ticket-title">
+  <div class="modal">
+    <div class="modal-head"><h2 id="modal-ticket-title">New ticket</h2><button class="icon-btn" data-close="modal-ticket">&times;</button></div>
+    <form id="form-ticket">
+      <div class="field"><label for="t-title">Title</label><input id="t-title" maxlength="140" placeholder="Short summary of the issue" required></div>
+      <div class="field"><label for="t-body">Description</label><textarea id="t-body" placeholder="Context, reproduction steps, acceptance criteria..." required></textarea></div>
+      <div class="field"><label for="t-status">Status</label>
+        <select id="t-status"><option value="open">Open</option><option value="in_progress">In Progress</option><option value="done">Done</option></select>
+      </div>
+      <div class="err-msg" id="ticket-err"></div>
+      <div class="modal-actions"><button type="button" class="btn-secondary" data-close="modal-ticket">Cancel</button><button type="submit" class="btn-primary">Create ticket</button></div>
+    </form>
+  </div>
+</div>
+
+<div class="backdrop" id="modal-member" role="dialog" aria-modal="true" aria-labelledby="modal-member-title">
+  <div class="modal">
+    <div class="modal-head"><h2 id="modal-member-title">Add workspace member</h2><button class="icon-btn" data-close="modal-member">&times;</button></div>
+    <form id="form-member">
+      <div class="field"><label for="m-account">Account ID</label><input id="m-account" type="number" min="1" placeholder="e.g. 2" required></div>
+      <div class="field"><label for="m-role">Role</label><select id="m-role"><option value="member">Member</option><option value="owner">Owner</option></select></div>
+      <div class="err-msg" id="member-err"></div>
+      <div class="modal-actions"><button type="button" class="btn-secondary" data-close="modal-member">Cancel</button><button type="submit" class="btn-primary">Add member</button></div>
+    </form>
+  </div>
+</div>

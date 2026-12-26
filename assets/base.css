@@ -1,0 +1,25 @@
+*,*::before,*::after{box-sizing:border-box}
+:root{
+  --bg:#0a0c10;
+  --surface:#11151d;
+  --surface-2:#171c27;
+  --surface-3:#1e2534;
+  --border:rgba(255,255,255,.08);
+  --border-strong:rgba(255,255,255,.15);
+  --text:#f1f5f9;
+  --muted:#94a3b8;
+  --dim:#64748b;
+  --accent:#6366f1;
+  --accent-2:#818cf8;
+  --accent-glow:rgba(99,102,241,.22);
+  --open:#60a5fa;
+  --progress:#f59e0b;
+  --done:#34d399;
+  --danger:#f87171;
+  --radius:12px;
+}
+html,body{margin:0;padding:0;min-height:100dvh;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+#rain-page{display:contents}
+#rain-flash{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#1e293b;color:#f8fafc;border:1px solid rgba(129,140,248,.35);padding:10px 18px;border-radius:999px;z-index:80;box-shadow:0 12px 32px rgba(0,0,0,.45);font:500 13px/1.4 inherit;max-width:420px;overflow-wrap:anywhere;pointer-events:none}
+#rain-flash:empty{display:none}
+button,input,textarea,select{font:inherit;color:inherit}

@@ -6,6 +6,9 @@ priv struct Req_updateTicket {
     title: str,
     body: str,
     status: str,
+    previous_title: str,
+    previous_body: str,
+    previous_status: str,
 }
 
 priv fn allow_updateTicket(user: Principal, _req: http.Request, id: i64) -> bool needs { sql.Db } fails { sql.Error } {
@@ -27,11 +30,19 @@ priv fn handle_updateTicket(_user: Principal, req: http.Request, id: i64) -> htt
     let workspace_id = existing.r#workspace_id
     let updated = sql.tx_write(|mut tx: sql.Tx| -> Option<Issue> {
         provide { sql.InTx(tx.id()) } {
-            let .Some(row) = save_issues(.Some(id), draft.clone())? else { return .None }
+            let title = draft.r#title
+            let body = draft.r#body
+            let status = draft.r#status
+            let old_title = input.previous_title
+            let old_body = input.previous_body
+            let old_status = input.previous_status
+            let changed = sql"UPDATE issues SET title=$title, body=$body, status=$status WHERE id=$id AND workspace_id=$workspace_id AND title=$old_title AND body=$old_body AND status=$old_status".exec()?
+            if changed == 0 { return .None }
+            let .Some(row) = authorized_workspace_issue(id)? else { fail sql.Error.Constraint }
             authorized_notify_workspace(workspace_id)?
             .Some(row)
         }
     })?
-    let .Some(row) = updated else { return missing() }
+    let .Some(row) = updated else { return http.Response.error_json(409,"stale_ticket","Ticket changed. Reopen it before saving.") }
     http.Response.json(200, row)
 }

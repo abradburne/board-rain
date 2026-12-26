@@ -27,13 +27,20 @@ priv fn is_issue_member(issue_id: i64, account_id: i64) -> bool needs { sql.Db }
 }
 
 priv fn workspace_member_accounts(workspace_id: i64) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
-    let q = MembershipQuery {}
-    q.eq_workspace_id(workspace_id)
-    q.page(256, 0)?
-    let rows = q.all()?
     let accounts: Vec<i64> = []
-    for row in rows {
-        accounts.push(row.r#account_id)
+    let last = 0i64
+    while true {
+        let q = MembershipQuery {}
+        q.eq_workspace_id(workspace_id)
+        q.gt_id(last)
+        q.order_id(false)
+        q.page(256, 0)?
+        let rows = q.all()?
+        for row in rows {
+            accounts.push(row.r#account_id)
+            last = row.id
+        }
+        if rows.len() < 256 { break }
     }
     accounts
 }
@@ -67,3 +74,14 @@ priv fn user_workspaces_summary(account_id: i64) -> (i64, i64) needs { sql.Db } 
     let open_tickets = sql"SELECT COUNT(*) FROM \"issues\" i JOIN \"memberships\" m ON m.\"workspace_id\" = i.\"workspace_id\" WHERE m.\"account_id\" = $account_id AND i.\"status\" != 'done'".scalar<i64>()?
     (ws_count, open_tickets)
 }
+
+priv fn list_user_workspaces(account_id: i64) -> Vec<Workspace> needs { sql.Db } fails { sql.Error } {
+    let q = WorkspaceQuery {}
+    q.filter(sql"id IN (SELECT \"workspace_id\" FROM \"memberships\" WHERE \"account_id\" = $account_id)")
+    q.order_id(true)
+    q.page(50, 0)?
+    q.all()?
+}
+
+// Use the same unambiguous encoding for every receipt, including the parent ID.
+priv fn write_input(fields: Vec<str>) -> str { std.json.encode(fields) }

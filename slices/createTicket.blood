@@ -34,7 +34,7 @@ priv fn handle_createTicket(user: Principal, req: http.Request, id: i64) -> http
             tx,
             actor,
             req,
-            || -> str { "$id|$clean_title|$clean_body|$clean_status" },
+            || -> str { write_input([std.text.show(id),clean_title.clone(),clean_body.clone(),clean_status.clone()]) },
             || -> WriteResult<Issue> {
                 provide { sql.InTx(tx_id) } {
                     if !is_workspace_member(id, actor.id)? { fail sql.Error.Constraint }

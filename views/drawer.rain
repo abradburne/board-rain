@@ -1,0 +1,28 @@
+<div class="drawer-wrap" id="drawer-wrap">
+  <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+    <div class="drawer-head">
+      <span class="card-id" id="drawer-id">#1</span>
+      <h2 id="drawer-title" class="drawer-title">Ticket</h2>
+      <button class="icon-btn" id="btn-close-drawer">&times;</button>
+    </div>
+    <div class="drawer-body">
+      <form id="form-edit-ticket">
+        <div class="field"><label for="edit-title">Title</label><input id="edit-title" maxlength="140" required></div>
+        <div class="field"><label for="edit-status">Status</label>
+          <select id="edit-status"><option value="open">Open</option><option value="in_progress">In Progress</option><option value="done">Done</option></select>
+        </div>
+        <div class="field"><label for="edit-body">Description</label><textarea id="edit-body" required></textarea></div>
+        <div class="err-msg" id="edit-err"></div>
+        <div class="drawer-save-row"><button type="submit" class="btn-primary">Save changes</button></div>
+      </form>
+      <div class="drawer-comments">
+        <div class="sb-label drawer-comments-label"><span>Comments (<span id="comments-count">0</span>)</span></div>
+        <div class="comments-list" id="comments-list"></div>
+      </div>
+    </div>
+    <form class="comment-form" id="form-comment">
+      <input id="comment-input" placeholder="Write a comment..." maxlength="2000" required>
+      <button type="submit" class="btn-primary">Send</button>
+    </form>
+  </aside>
+</div>

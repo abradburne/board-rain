@@ -1,7 +1,7 @@
 namespace app
 
 // Supply synthetic JSON and seed disposable rows for app-specific replay, probe and audit.
-priv fn replay_fixture(method: str, pattern: str, cookie: str, status: i64) -> str needs { http.App } fails { sql.Error } {
+priv fn replay_fixture(method: str, pattern: str, cookie: str, status: i64) -> str needs { http.App, Sessions, sql.Db, std.sys.Random } fails { sql.Error } {
     let is_ws_child = pattern.starts_with("/workspaces/")
     let is_ticket_route = pattern.starts_with("/tickets/")
     let is_members = pattern.ends_with("/members")
@@ -13,11 +13,7 @@ priv fn replay_fixture(method: str, pattern: str, cookie: str, status: i64) -> s
             let _ = as_user(cookie, .Post, "/workspaces/1/tickets", r#"{"title":"Fixture Ticket","body":"Initial details","status":"open"}"#)
         }
         if is_members {
-            let _ = http.call_req(
-                http.TestReq.new(.Post, "/auth/register")
-                    .header("Content-Type", "application/json")
-                    .body_text(r#"{"name":"FixtureMember","password":"fixture-password-123"}"#),
-            )
+            let _ = test_session("FixtureMember")?
         }
     }
     if method == "GET" || method == "HEAD" { return "" }
@@ -29,7 +25,7 @@ priv fn replay_fixture(method: str, pattern: str, cookie: str, status: i64) -> s
     if pattern == "/workspaces" { return r#"{"name":"Engineering"}"# }
     if is_members { return r#"{"account_id":2,"role":"member"}"# }
     if is_tickets { return r#"{"title":"Ship board","body":"Build issue tracker","status":"open"}"# }
-    if is_ticket_route && !is_comments { return r#"{"title":"Ship board v2","body":"Updated details","status":"in_progress"}"# }
+    if is_ticket_route && !is_comments { return r#"{"previous_title":"Fixture Ticket","previous_body":"Initial details","previous_status":"open","title":"Ship board v2","body":"Updated details","status":"in_progress"}"# }
     if is_comments { return r#"{"body":"Looks good to me"}"# }
     "{}"
 }

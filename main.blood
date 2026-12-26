@@ -39,7 +39,7 @@ priv fn database_error(_err: sql.Error) -> http.Response {
     http.Response.error_json(500, "database_error", "Query failed")
 }
 
-priv fn run_app(args: Vec<str>, dev: bool, production: bool) -> u8 needs { Storage, sql.Db, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+priv fn run_app(args: Vec<str>, dev: bool, production: bool) -> u8 needs { Storage, sql.Db, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error } {
     if !args.is_empty() && args[0] == "storage" { return storage_command(args)? }
     if !args.is_empty() && debug_command(args[0]) { return debug_run(args,production)? }
     if dev { install_runtime()? }

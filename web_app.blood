@@ -5,13 +5,22 @@ priv fn web_after(_req: http.Request, move response: http.Response) -> http.Resp
 
 priv fn web_page(req: http.Request, actor: Option<Principal>, csrf: Markup, signup_form: Markup) -> http.Response needs { Cookies, sql.Db, std.sys.Clock } fails { sql.Error } {
     if actor is .Some(user) {
+        let workspaces = list_user_workspaces(user.id)?
         let (ws_count, open_tickets) = user_workspaces_summary(user.id)?
         return render_page(
             req,
             "Board",
             "Issue Tracker Board",
             user,
-            view_board(view_logout(csrf), user.name, std.text.show(open_tickets), std.text.show(ws_count)),
+            render_view_board(ViewBoard {
+                account_id: user.id,
+                has_workspaces: !workspaces.is_empty(),
+                logout: view_logout(csrf),
+                name: user.name.clone(),
+                open_ticket_count: open_tickets,
+                workspace_count: ws_count,
+                workspaces,
+            }),
         )?
     }
     render_page(req,"SignIn","Sign in",false,view_signin(csrf,signup_form))?
@@ -27,7 +36,6 @@ priv fn web_allowed(user: Principal, req: http.Request) -> bool needs { sql.Db }
 }
 
 priv fn web_subscribe(user: Principal, topic: i64) -> bool needs { sql.Db } fails { sql.Error } {
-    if topic == user.id { return true }
     is_workspace_member(topic, user.id)?
 }
 
