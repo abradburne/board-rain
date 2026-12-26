@@ -1,17 +1,41 @@
 <style>
-*{box-sizing:border-box}body{margin:0;min-height:100dvh;background:#181c26;color:#fff;font:16px/1.5 system-ui;display:grid;place-items:center;padding:20px}
-main{width:min(100%,380px)}strong{color:#95ddff;letter-spacing:.1em}h1{font-size:38px;letter-spacing:-.05em;margin:12px 0 24px}label{display:block;margin:1em 0}
-input,button{font:inherit;border:0;border-radius:10px;padding:13px 16px;width:100%;margin-top:6px}input{background:#ffffff12;color:white;border:1px solid #ffffff20}
-button{cursor:pointer;background:#95ddff;color:#181c26;font-weight:650}button+button{background:none;color:#fff}p{color:#ffbea5;min-height:24px}
-summary{cursor:pointer;padding:.6em 0}details:not([open]) .back,details[open] .recover,main:has(details[open])>form{display:none}small{display:block;line-height:1.5}
-</style><main><strong>RAIN</strong><h1>Welcome back</h1>
-<form action="/auth/login" method="post" data-rain-form data-redirect="/">{+csrf}<label>Name<input name="name" autocomplete="username" maxlength="48" required></label>
+.auth-wrap{min-height:100dvh;display:grid;place-items:center;padding:24px;background:radial-gradient(680px 420px at 50% 0%,rgba(99,102,241,.22),transparent 70%),radial-gradient(500px 360px at 85% 95%,rgba(52,211,153,.10),transparent 70%),var(--bg)}
+.auth-card{width:min(100%,410px);background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:32px;box-shadow:0 24px 64px rgba(0,0,0,.55)}
+.brand-row{display:flex;align-items:center;gap:10px;margin-bottom:20px}
+.brand-mark{width:32px;height:32px;border-radius:9px;background:linear-gradient(135deg,#6366f1,#38bdf8);display:grid;place-items:center;font-weight:800;font-size:15px;color:#fff;box-shadow:0 6px 18px rgba(99,102,241,.4)}
+.brand-name{font-size:15px;font-weight:700;letter-spacing:-.01em}
+.brand-tag{margin-left:auto;font-size:11px;font-weight:600;color:#a5b4fc;background:rgba(99,102,241,.14);border:1px solid rgba(99,102,241,.28);padding:2px 8px;border-radius:999px}
+.auth-card h1{margin:0 0 6px;font-size:26px;letter-spacing:-.03em;font-weight:700}
+.auth-sub{margin:0 0 22px;color:var(--muted);font-size:13.5px}
+.auth-card label{display:block;margin:14px 0;font-size:12.5px;font-weight:500;color:var(--muted)}
+.auth-card input{width:100%;margin-top:6px;padding:11px 13px;border-radius:10px;border:1px solid var(--border-strong);background:var(--surface-2);color:var(--text);outline:none;transition:border-color .15s,box-shadow .15s}
+.auth-card input:focus{border-color:var(--accent-2);box-shadow:0 0 0 3px var(--accent-glow)}
+.auth-card button{width:100%;margin-top:10px;padding:11px 16px;border-radius:10px;border:0;cursor:pointer;font-weight:600;font-size:14px;background:linear-gradient(135deg,#6366f1,#4f46e5);color:#fff;box-shadow:0 6px 18px rgba(99,102,241,.32);transition:transform .12s,filter .12s}
+.auth-card button:hover{filter:brightness(1.08)}
+.auth-card button:active{transform:translateY(1px)}
+.auth-card button+button{background:var(--surface-2);color:var(--text);border:1px solid var(--border-strong);box-shadow:none}
+.auth-card button+button:hover{background:var(--surface-3)}
+.auth-card p[role="alert"]{color:#fca5a5;min-height:20px;margin:10px 0 0;font-size:12.5px}
+.auth-card details{margin-top:14px;border-top:1px solid var(--border);padding-top:12px}
+.auth-card summary{cursor:pointer;color:var(--muted);font-size:12.5px;list-style:none}
+.auth-card summary:hover{color:var(--text)}
+.auth-card details:not([open]) .back,.auth-card details[open] .recover,.auth-card:has(details[open])>form{display:none}
+.auth-card small{display:block;color:var(--muted);margin:8px 0 12px;line-height:1.5;font-size:12px}
+</style>
+<div class="auth-wrap">
+<main class="auth-card">
+<div class="brand-row"><div class="brand-mark">B</div><span class="brand-name">Board</span><span class="brand-tag">Rain v0.0.2</span></div>
+<h1>Welcome back</h1>
+<p class="auth-sub">Multi-tenant issue tracker with live sync, vertical slices, and idempotent writes.</p>
+<form action="/auth/login" method="post" data-rain-form data-redirect="/">{+csrf}<label>Username<input name="name" autocomplete="username" maxlength="48" placeholder="ada" required></label>
 <label>Password<input type="password" name="password" autocomplete="current-password" placeholder="At least 12 characters" minlength="12" required></label>
 <button value="login">Sign in</button>{+signup}<p role="alert"></p></form>
-<details><summary><span class="recover">Use a recovery code</span><span class="back">Back to sign in</span></summary>
+<details><summary><span class="recover">Use a recovery code</span><span class="back">&larr; Back to sign in</span></summary>
 <small>Ask an operator for a private code. It expires in 15 minutes. Resetting your password signs you out on every device.</small>
 <form action="/auth/recover" method="post" data-rain-form data-redirect="/">{+csrf}
-<label>Name<input name="name" autocomplete="username" maxlength="48" required></label>
+<label>Username<input name="name" autocomplete="username" maxlength="48" required></label>
 <label>Recovery code<input type="password" name="code" autocomplete="one-time-code" minlength="64" maxlength="64" required></label>
 <label>New password<input type="password" name="password" autocomplete="new-password" placeholder="At least 12 characters" minlength="12" required></label>
-<button>Reset password</button><p role="alert"></p></form></details></main>
+<button>Reset password</button><p role="alert"></p></form></details>
+</main>
+</div>
