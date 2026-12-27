@@ -3,45 +3,35 @@ namespace app
 
 @derive(std.Json)
 priv struct Req_createComment {
-    body: str,
+body: str,
 }
 
 priv fn allow_createComment(user: Principal, _req: http.Request, id: i64) -> bool needs { sql.Db } fails { sql.Error } {
-    is_issue_member(id, user.id)?
+is_issue_member(id, user.id)?
 }
 
 priv fn handle_createComment(user: Principal, req: http.Request, id: i64) -> http.Response needs { Authorized, Cookies, Trace, sql.Db, Live, std.sys.Clock } fails { sql.Error } {
-    let .Some(issue) = authorized_workspace_issue(id)? else { return missing() }
-    let input = std.json.decode_bytes<Req_createComment>(req.body_bytes()) ?? return http.Response.error_json(400, "invalid_body", "Invalid JSON body")
-    let clean_body = input.body.trim().clone()
-    let draft = DraftComment { r#issue_id: id, r#author_id: user.id, r#body: clean_body.clone() }
-    let errors = draft.validate()
-    if !errors.errors.is_empty() { return errors.response() }
-    let workspace_id = issue.r#workspace_id
-    let actor = Authorized.actor()
-    let outcome = sql.tx_write(|mut tx: sql.Tx| -> WriteOutcome<Comment> {
-        let tx_id = tx.id()
-        write_once(
-            tx,
-            actor,
-            req,
-            || -> str { write_input([std.text.show(id),clean_body.clone()]) },
-            || -> WriteResult<Comment> {
-                provide { sql.InTx(tx_id) } {
-                    let .Some(comment) = save_comments(.None, draft.clone())? else { fail sql.Error.Internal }
-                    authorized_notify_workspace(workspace_id)?
-                    WriteResult { id: comment.id, value: comment }
-                }
-            },
-            |comment_id: i64| -> Option<Comment> {
-                provide { sql.InTx(tx_id) } {
-                    if !is_issue_member(id, actor.id)? { return .None }
-                    let q = CommentQuery {}
-                    q.eq_id(comment_id)
-                    q.first()?
-                }
-            },
-        )?
-    })?
-    write_response(req, outcome)
+let .Some(_) = authorized_workspace_issue(id)? else { return missing() }
+let input = std.json.decode_bytes<Req_createComment>(req.body_bytes()) ?? return http.Response.error_json(400, "invalid_body", "Invalid JSON body")
+let clean_body = input.body.trim().clone()
+let draft = DraftComment { r#issue_id: id, r#author_id: user.id, r#body: clean_body.clone() }
+let errors = draft.validate()
+if !errors.errors.is_empty() { return errors.response() }
+board_create(req, [std.text.show(id),clean_body.clone()], BoardDraft.Comment(draft))?
+}
+
+priv fn insert_board_Comment(draft: DraftComment) -> WriteResult<BoardRecord> needs { Authorized, sql.Db } fails { sql.Error } {
+    let .Some(issue) = authorized_workspace_issue(draft.r#issue_id)? else { fail sql.Error.Constraint }
+    let .Some(comment) = save_comments(.None, draft.clone())? else { fail sql.Error.Internal }
+    authorized_notify_workspace(issue.r#workspace_id)?
+    WriteResult { id: comment.id, value: BoardRecord.Comment(comment) }
+}
+
+priv fn reload_board_Comment(draft: DraftComment, comment_id: i64) -> Option<BoardRecord> needs { Authorized, sql.Db } fails { sql.Error } {
+    if !is_issue_member(draft.r#issue_id, Authorized.actor().id)? { return .None }
+    let q = CommentQuery {}
+    q.eq_issue_id(draft.r#issue_id)
+    q.eq_id(comment_id)
+    let .Some(row) = q.first()? else { return .None }
+    .Some(BoardRecord.Comment(row))
 }

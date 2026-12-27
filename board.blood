@@ -10,11 +10,11 @@ priv fn valid_member_role(role: str) -> bool {
 }
 
 priv fn is_workspace_member(workspace_id: i64, account_id: i64) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"SELECT EXISTS(SELECT 1 FROM \"memberships\" WHERE \"workspace_id\" = $workspace_id AND \"account_id\" = $account_id)".scalar<i64>()? == 1
+    sql"SELECT COUNT(*) FROM \"memberships\" WHERE \"workspace_id\" = $workspace_id AND \"account_id\" = $account_id".scalar<i64>()? == 1
 }
 
 priv fn is_workspace_owner(workspace_id: i64, account_id: i64) -> bool needs { sql.Db } fails { sql.Error } {
-    sql"SELECT EXISTS(SELECT 1 FROM \"memberships\" WHERE \"workspace_id\" = $workspace_id AND \"account_id\" = $account_id AND \"role\" = 'owner')".scalar<i64>()? == 1
+    sql"SELECT COUNT(*) FROM \"memberships\" WHERE \"workspace_id\" = $workspace_id AND \"account_id\" = $account_id AND \"role\" = 'owner'".scalar<i64>()? == 1
 }
 
 priv fn issue_workspace_id(issue_id: i64) -> Option<i64> needs { sql.Db } fails { sql.Error } {
@@ -85,3 +85,44 @@ priv fn list_user_workspaces(account_id: i64) -> Vec<Workspace> needs { sql.Db }
 
 // Use the same unambiguous encoding for every receipt, including the parent ID.
 priv fn write_input(fields: Vec<str>) -> str { std.json.encode(fields) }
+
+// The slice owns authorization, mutation, notification and replay visibility.
+priv enum BoardDraft { Workspace(DraftWorkspace), Issue(DraftIssue), Comment(DraftComment) }
+priv enum BoardRecord { Workspace(Workspace), Issue(Issue), Comment(Comment) }
+
+priv fn board_create(req: http.Request, fields: Vec<str>, draft: BoardDraft)
+    -> http.Response needs { Authorized, Cookies, Trace, sql.Db, std.sys.Clock } fails { sql.Error }
+{
+    let outcome = sql.tx_write(|mut tx: sql.Tx| -> WriteOutcome<BoardRecord> {
+        let tx_id = tx.id()
+        write_once(
+            tx, Authorized.actor(), req,
+            || -> str { write_input(fields) },
+            || -> WriteResult<BoardRecord> {
+                provide { sql.InTx(tx_id) } {
+                    match draft {
+                        .Workspace(d) => insert_board_Workspace(d)?
+                        .Issue(d) => insert_board_Issue(d)?
+                        .Comment(d) => insert_board_Comment(d)?
+                    }
+                }
+            },
+            |id: i64| -> Option<BoardRecord> {
+                provide { sql.InTx(tx_id) } {
+                    match draft {
+                        .Workspace(d) => reload_board_Workspace(d, id)?
+                        .Issue(d) => reload_board_Issue(d, id)?
+                        .Comment(d) => reload_board_Comment(d, id)?
+                    }
+                }
+            },
+        )?
+    })?
+    write_response_with(req, outcome, |record: BoardRecord| -> http.Response {
+        match record {
+            .Workspace(value) => http.Response.json(201, value)
+            .Issue(value) => http.Response.json(201, value)
+            .Comment(value) => http.Response.json(201, value)
+        }
+    })
+}

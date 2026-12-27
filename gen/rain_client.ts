@@ -43,8 +43,18 @@ async function send<T>(method: string, url: string, body?: unknown, binary = fal
   } else   if (method !== 'GET') {
     headers['X-CSRF-Token'] = (await send<{ token: string }>('GET', '/auth/csrf')).token
   }
-  const result = await fetch(url, { method, headers, credentials: 'same-origin', mode: 'same-origin',
-    body: part ? body as Blob : file ?? (body === undefined ? undefined : JSON.stringify(body)) })
+  const payload = part ? body as Blob : file ?? (body === undefined ? undefined : JSON.stringify(body))
+  const attempt = () => fetch(url, { method, headers, credentials: 'same-origin', mode: 'same-origin', body: payload })
+  let result = await attempt()
+  // Retry one explicit overload signal. Keep the original bytes, key and CSRF token.
+  if (result.status === 503 && (method === 'GET' || headers['Idempotency-Key'])) {
+    const seconds = result.headers.get('Retry-After')
+    if (seconds === '1' || seconds === '2' || seconds === '3') {
+      await result.body?.cancel()
+      await new Promise(resolve => setTimeout(resolve, Number(seconds) * 1000 + Math.random() * 500))
+      result = await attempt()
+    }
+  }
   const requestId = result.headers.get('X-Request-ID')
   if (binary && result.status === 202) throw new RainError(202, 'Processing', requestId)
   if (binary && result.ok) return await result.blob() as T

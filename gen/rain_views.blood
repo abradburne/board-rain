@@ -494,4 +494,4 @@ priv fn append_view_signin_props(mut html: http.HtmlBuf, p: ViewSignin) {
 
 priv const VIEW_POLICY: str = "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; frame-src 'none'; object-src 'none'; form-action 'self'; img-src 'self' data: blob:; style-src 'self'; connect-src 'self' https: http://127.0.0.1:*; script-src 'self'; script-src-attr 'none'"
 
-priv const VIEW_VERSION: str = "f96da54fa276c6ecc61f888b6c5b00cfc52f0da787a9193c46a2920a273ae97a"
+priv const VIEW_VERSION: str = "97ec7502f483ab08212972fbc73301e911134e9adb444ac18e406cacb22db102"

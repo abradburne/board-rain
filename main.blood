@@ -39,8 +39,7 @@ priv fn database_error(_err: sql.Error) -> http.Response {
     http.Response.error_json(500, "database_error", "Query failed")
 }
 
-priv fn run_app(args: Vec<str>, dev: bool, production: bool) -> u8 needs { Storage, sql.Db, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error } {
-    if !args.is_empty() && args[0] == "storage" { return storage_command(args)? }
+priv fn run_app(args: Vec<str>, dev: bool, production: bool) -> u8 needs { sql.Db, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { sql.Error } {
     if !args.is_empty() && debug_command(args[0]) { return debug_run(args,production)? }
     if dev { install_runtime()? }
     let before = applied_count()?
@@ -97,6 +96,10 @@ pub fn main() -> u8 {
         let dev = args.len() == 1 && args[0] == "dev"
         let path = std.sys.Env.var("RAIN_DB") ?? "rain.db"
         let url = std.sys.Env.var("RAIN_DATABASE_URL")
+        if std.sys.Env.var("RAIN_STORAGE").is_some() {
+            std.sys.Stdio.eprintln("Storage is not enabled in this build")
+            return 1u8
+        }
         let checkpoint = std.sys.Env.var("RAIN_SQLITE_CHECKPOINT_PAGES")
         let pages = 0u64
         if checkpoint is .Some(raw) {
@@ -106,31 +109,12 @@ pub fn main() -> u8 {
                 return 1u8
             }
         }
-        if url is .Some(value) {
-            let pg_tls_ok = !production
-            if production {
-                let parts = value.split("?")
-                if parts.len() == 2 {
-                    let ssl_count = 0i64
-                    let ssl_valid = false
-                    for param in parts[1].split("&") {
-                        let key = if (try std.text.split_once(param,"=")) is .Ok(pair) { std.text.lower(pair.before) } else { std.text.lower(param) }
-                        if key.contains("%") { ssl_count = 2; break }
-                        if key == "sslmode" {
-                            ssl_count += 1
-                            if param == "sslmode=verify-full" { ssl_valid = true }
-                        }
-                    }
-                    pg_tls_ok = ssl_count == 1 && ssl_valid
-                }
-            }
-            if std.sys.Env.var("RAIN_DB").is_some() || value.contains("#") || (!value.starts_with("postgres://") && !value.starts_with("postgresql://")) || !pg_tls_ok {
-                std.sys.Stdio.write_out("{\"schema_version\":1,\"ok\":false,\"code\":\"invalid_database_url\",\"error\":\"Set only RAIN_DATABASE_URL for PostgreSQL. Production requires sslmode=verify-full.\",\"next\":\"rain doctor\"}\n") ?? return 1u8
-                return 1u8
-            }
+        if url.is_some() {
+            std.sys.Stdio.eprintln("PostgreSQL is not enabled in this build. Unset RAIN_DATABASE_URL or enable --postgres.")
+            return 1u8
         }
         if (env != "development" && !production) || path.is_empty() || (production && (dev || (url.is_none() && !path.starts_with("/")))) {
-            std.sys.Stdio.write_out("{\"schema_version\":1,\"ok\":false,\"code\":\"invalid_env\",\"error\":\"Set RAIN_ENV to development or production. Production requires PostgreSQL or an absolute RAIN_DB and separate serve and jobs worker processes.\",\"next\":\"rain doctor\"}\n") ?? return 1u8
+            std.sys.Stdio.write_out("{\"schema_version\":1,\"ok\":false,\"code\":\"invalid_env\",\"error\":\"Set RAIN_ENV to development or production. Production requires an absolute RAIN_DB and separate serve and jobs worker processes.\",\"next\":\"rain doctor\"}\n") ?? return 1u8
             return 1u8
         }
         if url.is_none() && !dev && !args.is_empty() && args[0] != "migrate" && args[0] != "probe" && args[0] != "audit" && args[0] != "replay" && !(std.sys.Fs.exists(path) ?? false) {
@@ -142,7 +126,7 @@ pub fn main() -> u8 {
             std.sys.Stdio.write_out("{\"ok\":false,\"exists\":false,\"error\":\"Database absent. Check RAIN_DB and run rain migrate\"}\n") ?? return 1u8
             return 1u8
         }
-        if !args.is_empty() && !debug_command(args[0]) && args[0] != "jobs" && args[0] != "storage" && (args.len() != 1 || (args[0] != "serve" && args[0] != "dev" && args[0] != "migrate" && args[0] != "status" && args[0] != "ready" && args[0] != "metrics")) {
+        if !args.is_empty() && !debug_command(args[0]) && args[0] != "jobs" && (args.len() != 1 || (args[0] != "serve" && args[0] != "dev" && args[0] != "migrate" && args[0] != "status" && args[0] != "ready" && args[0] != "metrics")) {
             std.sys.Stdio.eprintln("Expected dev, serve, status, ready, metrics, migrate or jobs")
             return 1u8
         }
@@ -178,13 +162,7 @@ pub fn main() -> u8 {
                     }
                 }
                 let source = try {
-                    if url is .Some(value) {
-                        let pool = sql.pg.Pool.open_url(value)?
-                        defer pool.close()
-                        provide { sql.pg.Pooled(pool) } { find_trace(args[1])? }
-                    } else {
                         provide { sql.sqlite.Open(path, .{}) } { find_trace(args[1])? }
-                    }
                 } catch { _err => { std.sys.Stdio.eprintln("rain.replay journal read failed"); return debug_error("Could not read request journal. Run rain doctor") } }
                 if source.is_none() { return debug_error("Request not retained. Check rain watch --once") }
                 replay_row = move source
@@ -199,19 +177,13 @@ pub fn main() -> u8 {
             } catch { _err => { std.sys.Stdio.eprintln("rain.debug test adapter failed"); debug_error("Could not start isolated test adapter") } }
         }
         let code: u8 = try {
-            if url is .Some(value) {
-                let pool = sql.pg.Pool.open_url(value)?
-                defer pool.close()
-                provide { sql.pg.Pooled(pool) } { storage_app(args,dev,production)? }
-            } else {
                 provide { sql.sqlite.Open(path, .{}) } {
                     if pages > 0 {
                         sql.sqlite.Sqlite.pragma_exec("wal_autocheckpoint=$pages")?
                         if sql.sqlite.Sqlite.pragma_i64("wal_autocheckpoint")? != pages.to_i64() { fail sql.Error.Usage }
                     }
-                    storage_app(args,dev,production)?
+                    run_app(args,dev,production)?
                 }
-            }
         } catch {
             err => {
                 std.sys.Stdio.write_out("{\"ok\":false,\"error\":${std.json.encode(std.text.show(err))}}\n") ?? return 1u8

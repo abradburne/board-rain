@@ -237,3 +237,27 @@ test "numeric workspace topics always require membership" {
         assert !web_subscribe(Principal { id:1,name:"Owner" },1)?
     }
 }
+
+test "personal invalidation reaches member 257 and revoked writers cannot replay" {
+    provide { WebTests } {
+        install_runtime()?
+        let owner = test_session("Owner257")?
+        let member = test_session("Writer257")?
+        assert as_user(owner,.Post,"/workspaces",r#"{"name":"Large"}"#).status == 201
+        for account in 2i64..258i64 {
+            let _ = sql"INSERT INTO memberships(workspace_id,account_id,role) VALUES(1,$account,'member')".exec()?
+        }
+        let before = live_sequence()?
+        let path = "/workspaces/1/tickets"
+        let payload = r#"{"title":"Scale","body":"Details","status":"open"}"#
+        let key = "membership-replay-0001"
+        assert as_user_keyed(member,.Post,path,payload,key).status == 201
+        let changes = live_changes(before)?
+        assert changes.accounts.contains(257)
+        assert live_sequence()? == before + 1
+        let _ = sql"DELETE FROM memberships WHERE account_id=2".exec()?
+        assert as_user_keyed(member,.Post,path,payload,key).status == 403
+        assert live_sequence()? == before + 1
+        assert sql"SELECT count(*) FROM issues".scalar<i64>()? == 1
+    }
+}

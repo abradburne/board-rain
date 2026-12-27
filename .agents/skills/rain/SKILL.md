@@ -39,3 +39,13 @@ Scope uploads, downloads, image variants and search results to authorized record
 Start with `rain doctor`, `rain watch --once --errors` and `rain explain ID`. Use `rain probe METHOD PATH [--as ROLE] [--body JSON] [--matrix anonymous,outsider,suspended,duplicate,invalid] [--assert-status N] [--assert-sql-max N] [--save-test NAME_tests.blood]` to execute and verify any route in isolated memory without booting a server, and `rain audit [--max-sql N]` to sweep all custom routes for runtime access-control and SQL-budget regressions. Use `rain replay ID [--as anonymous|outsider] [--duplicate] [--test]` for retained request fixtures. Never paste private request data. Inspect `rain runtime --check` and compare `rain entrypoint --source` with main.blood before migration. Keep app-owned hooks.
 
 Use `rain test --list -k TEXT` with package.lock for test names, `rain test --affected [--list] [REV | app.def...]` for compiler-native dependency-reachability affected tests (single invocation; `--list` previews without executing), and `rain test --brief --detail` for inline failure diagnostics in local dev. Use `rain verify --fix --detail` to auto-refresh stale local outputs, fail fast on structured `check_faults` before tests, and surface bounded details inline. Use `rain verify` without paths before handoff. Pass rerun_argv as arguments, never shell text. Full reports may contain test data. Scoped verification considers only supplied paths. For releases use `rain help deploy` and `rain help release`. Verify digests, worker health, readiness and restored storage before admitting traffic.
+
+## Runtime features
+
+Run `rain features` first. New apps store `[]` in `rain.features` for SQLite only. A missing file selects the full runtime. Imports and environment variables never enable code.
+
+`rain new studio --postgres --images` records `["--postgres","--images"]`. SQLite stays available. `--storage` adds uploads and search. Both `--s3` and `--images` imply storage.
+
+`rain features set --postgres --images` replaces **all** flags. Bare `rain features set` resets to SQLite only. Preserve deployed providers and workers. Use the command on a clean scaffold. Commit the config, manifest, lock and regenerated sources together. Review deployment settings, migrate the intended database with approval, then run `rain verify`.
+
+Board currently uses `[]`.

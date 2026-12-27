@@ -17,6 +17,13 @@ priv fn replay_fixture(method: str, pattern: str, cookie: str, status: i64) -> s
         }
     }
     if method == "GET" || method == "HEAD" { return "" }
+    if status == 422 {
+        if pattern == "/workspaces" { return r#"{"name":" "}"# }
+        if is_members { return r#"{"account_id":2,"role":"invalid"}"# }
+        if is_comments { return r#"{"body":" "}"# }
+        if is_tickets { return r#"{"title":"Bad","body":"Invalid","status":"invalid"}"# }
+        return r#"{"previous_title":"Fixture Ticket","previous_body":"Initial details","previous_status":"open","title":"Bad","body":"Invalid","status":"invalid"}"#
+    }
     if status == 409 {
         if pattern == "/workspaces" { return r#"{"name":"Conflicting Workspace"}"# }
         if is_tickets { return r#"{"title":"Conflicting Ticket","body":"Changed","status":"open"}"# }

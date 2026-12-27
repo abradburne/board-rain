@@ -51,6 +51,21 @@ try {
     return page;
   }
   const a = await session('register',1280);
+  // Even an overload with Retry-After must not replay an unkeyed POST.
+  let unkeyed = 0;
+  const busy = route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    unkeyed++;
+    return route.fulfill({status:503, headers:{'Retry-After':'1'}, body:'Busy'});
+  };
+  await a.route('**/workspaces', busy);
+  assert.equal(await a.evaluate(async () => {
+    const {api} = await import('/assets/rain.js');
+    try { await api.createWorkspace({name:'Do not replay'}); }
+    catch (error) { return error.status; }
+  }), 503);
+  assert.equal(unkeyed, 1);
+  await a.unroute('**/workspaces', busy);
   await a.click('#btn-new-ws');
   await a.fill('#ws-name-input','Workspace');
   await a.click('#form-ws button[type=submit]');
@@ -65,9 +80,10 @@ try {
   await a.route('**/workspaces/1/tickets', async route => {
     if (route.request().method() !== 'POST') return route.continue();
     keys.push(route.request().headers()['idempotency-key']);
+    if (keys.length === 1) return route.fulfill({status:503,headers:{'Retry-After':'1'},body:'Server busy'});
     const response = await route.fetch();
     assert.equal(response.status(),201);
-    if (keys.length === 1) return route.abort('failed');
+    if (keys.length === 2) return route.abort('failed');
     assert.equal(response.headers()['idempotency-replayed'],'true');
     await route.fulfill({response});
   });
@@ -75,8 +91,8 @@ try {
   await a.waitForFunction(() => document.getElementById('ticket-err').textContent.length > 0);
   await a.click('#form-ticket button[type=submit]');
   await a.waitForSelector('#modal-ticket.open',{state:'detached'});
-  assert.equal(keys.length,2);
-  assert.ok(keys[0] && keys[0] === keys[1]);
+  assert.equal(keys.length,3);
+  assert.ok(keys[0] && keys.every(key => key === keys[0]));
   await b.waitForSelector('.card');
   await a.waitForSelector('.card');
   await b.locator('.card').press('Enter');
@@ -94,6 +110,8 @@ try {
   await b.waitForFunction(() => document.getElementById('edit-err').textContent.includes('Ticket changed'));
   await b.keyboard.press('Escape');
   await b.waitForSelector('#drawer-wrap.open',{state:'detached'});
+  // The old opener was detached by a live refresh while the drawer was open.
+  assert.equal(await b.evaluate(() => document.activeElement.dataset.ticketId), '1');
   await b.evaluate(() => window.lastSocket.close());
   await b.waitForSelector('#live-pill.off',{state:'attached'});
   await b.context().setOffline(true);
@@ -120,6 +138,69 @@ try {
   assert.equal(await b.locator('#ws-list [data-ws-id]').count(),51);
   await b.locator('.card').filter({hasText:'Sample 101'}).press('Enter');
   await b.waitForFunction(() => document.querySelectorAll('.comment-item').length === 101);
+  await b.keyboard.press('Escape');
+  await b.locator('#drawer-wrap').waitFor({state:'hidden'});
+  // A late comment response must preserve a draft in a reopened drawer,
+  // even when both openings refer to the same ticket.
+  let finishComment;
+  const pendingComment = new Promise(resolve => { finishComment = resolve; });
+  const commentUrl = url + '/tickets/101/comments';
+  await b.route(commentUrl, async route => {
+    await pendingComment;
+    await route.fulfill({status:201,json:{id:102,body:'Sent',issue_id:101,author_id:1}});
+  });
+  await b.click('#mode-list');
+  const row = b.locator('.list-row[data-ticket-id="101"]');
+  await row.press('Enter');
+  await b.fill('#comment-input','Sent');
+  const started = b.waitForRequest(commentUrl);
+  await b.click('#form-comment button');
+  await started;
+  await b.keyboard.press('Escape');
+  await row.press('Enter');
+  await b.fill('#comment-input','Keep me');
+  finishComment();
+  await b.waitForFunction(() => !document.querySelector('#form-comment button').disabled);
+  assert.equal(await b.inputValue('#comment-input'),'Keep me');
+  await b.keyboard.press('Escape');
+  assert.equal(await b.evaluate(() => document.activeElement.dataset.ticketId),'101');
+  await b.click('#mode-board');
+  // Hold the first workspace switch until a newer selection has painted.
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await b.route(url + '/workspaces/2/tickets?*', async route => {
+    await gate;
+    await route.fulfill({json:{items:[{id:999,title:'Stale',status:'open',workspace_id:2}],meta:{next:null}}});
+  });
+  const slow = b.waitForRequest(url + '/workspaces/2/tickets?*');
+  await b.locator('[data-ws-id="2"]').click();
+  await slow;
+  await b.locator('[data-ws-id="1"]').click();
+  await b.waitForFunction(() => document.querySelectorAll('.card').length === 101);
+  const finished = b.waitForResponse(url + '/workspaces/2/tickets?*');
+  release();
+  await (await finished).finished();
+  await b.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.equal(await b.locator('.card').count(),101);
+  // Dispatch a burst in one task. One active and one trailing refresh each
+  // consume two workspace pages, independent of the notification count.
+  await b.waitForLoadState('networkidle');
+  let reads = 0;
+  b.on('request', req => { if (new URL(req.url()).pathname === '/workspaces') reads++; });
+  let completed = 0;
+  const refresh = b.waitForResponse(res => {
+    const target = new URL(res.url());
+    return target.pathname === '/workspaces/1/tickets' && target.searchParams.has('after') && ++completed === 2;
+  });
+  await b.evaluate(() => {
+    for (let i=0; i<100; i++)
+      window.lastSocket.dispatchEvent(new MessageEvent('message',{data:'{"event":"changed"}'}));
+  });
+  await (await refresh).finished();
+  assert.equal(reads,4);
+  await b.evaluate(async () => (await import('/assets/rain.js')).api.logout());
+  await b.reload();
+  assert.equal(await b.locator('#board-root').count(),0);
   assert.deepEqual(errors,[]);
   console.log('Board browser tests passed');
 } finally {

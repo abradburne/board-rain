@@ -28,7 +28,7 @@ import {api, newWriteKey, isLiveChange} from '/assets/rain.js';
     if (text !== undefined) n.textContent = text;
     return n;
   };
-  let ticketRequest = 0, commentRequest = 0, workspaceRequest = 0;
+  let drawerGeneration = 0, ticketRequest = 0, commentRequest = 0, workspaceRequest = 0;
   const pending = new Map();
   async function submitOnce(form, identity, send) {
     const fingerprint = JSON.stringify(identity);
@@ -88,10 +88,22 @@ import {api, newWriteKey, isLiveChange} from '/assets/rain.js';
     const sock = api.subscribe(workspace ? ['me', workspace] : ['me']);
     state.ws = sock;
     if (!state.workspaces.length) initialSync = setTimeout(refresh,400);
-    function refresh() {
+    // One in-flight refresh and one trailing refresh per subscription.
+    let loading = false, changed = false;
+    async function refresh() {
       if (state.ws !== sock) return;
-      loadWorkspaces().catch(e => toast(e.message));
-      if (state.activeTicket) loadComments(state.activeTicket.id);
+      if (loading) { changed = true; return; }
+      loading = true;
+      try {
+        do {
+          changed = false;
+          const ticket = state.activeTicket;
+          await Promise.all([
+            loadWorkspaces().catch(e => { if (state.ws === sock) toast(e.message); }),
+            ticket && loadComments(ticket.id)
+          ]);
+        } while (changed && state.ws === sock);
+      } finally { loading = false; }
     }
     sock.addEventListener('open', () => {
       if (state.ws !== sock) return;
@@ -115,13 +127,15 @@ import {api, newWriteKey, isLiveChange} from '/assets/rain.js';
     m.returnFocus = document.activeElement;
     m.classList.add('open');
     const first = m.querySelector('input,textarea,select');
-    if (first) setTimeout(() => first.focus(), 20);
+    first?.focus();
   }
   function closeModal(id) {
     const m = $(id);
     if (m?.classList.contains('open')) {
       m.classList.remove('open');
-      m.returnFocus?.focus();
+      if (m.returnFocus?.isConnected) m.returnFocus.focus();
+      else if (m.ticketId) focusTicket(m.ticketId);
+      m.returnFocus = null;
     }
   }
 
@@ -185,22 +199,33 @@ import {api, newWriteKey, isLiveChange} from '/assets/rain.js';
     }
   }
 
-  function buildCard(ticket) {
-    const card = el('article', 'card');
-    card.draggable = true;
-    card.tabIndex = 0;
-    card.addEventListener('keydown', e => {
-      if (e.target === card && (e.key === 'Enter' || e.key === ' ')) {
+  function focusTicket(id, quick = false) {
+    const row = document.querySelector('[data-ticket-id="' + id + '"]');
+    const target = quick ? row?.querySelector('.quick-move') : row;
+    (target || $('search-input')).focus({preventScroll:true});
+  }
+
+  function ticketRow(tag, cls, ticket) {
+    const row = el(tag, cls);
+    row.dataset.ticketId = ticket.id;
+    row.tabIndex = 0;
+    row.addEventListener('keydown', e => {
+      if (e.target === row && (e.key === 'Enter' || e.key === ' ')) {
         e.preventDefault();
         openDrawer(ticket);
       }
     });
+    row.addEventListener('click', e => {
+      if (!e.target.closest('button')) openDrawer(ticket);
+    });
+    return row;
+  }
+
+  function buildCard(ticket) {
+    const card = ticketRow('article', 'card', ticket);
+    card.draggable = true;
     card.addEventListener('dragstart', () => { state.dragId = ticket.id; card.classList.add('dragging'); });
     card.addEventListener('dragend', () => { state.dragId = null; card.classList.remove('dragging'); });
-    card.addEventListener('click', (e) => {
-      if (e.target.closest('button')) return;
-      openDrawer(ticket);
-    });
 
     const top = el('div', 'card-top');
     top.appendChild(el('span', 'card-id', 'ISS-' + ticket.id));
@@ -222,6 +247,13 @@ import {api, newWriteKey, isLiveChange} from '/assets/rain.js';
   }
 
   function renderBoard() {
+    const focused = document.activeElement;
+    const id = focused?.closest('[data-ticket-id]')?.dataset.ticketId;
+    paintBoard();
+    if (id) focusTicket(id, focused.classList.contains('quick-move'));
+  }
+
+  function paintBoard() {
     updateCounts();
     const wrap = $('board-content');
     wrap.textContent = '';
@@ -256,8 +288,7 @@ import {api, newWriteKey, isLiveChange} from '/assets/rain.js';
       const list = el('div', 'list-view');
       for (const t of visible) {
         const meta = STATUS_META[t.status] || STATUS_META.open;
-        const row = el('div', 'list-row');
-        row.addEventListener('click', (e) => { if (!e.target.closest('button')) openDrawer(t); });
+        const row = ticketRow('div', 'list-row', t);
         row.appendChild(el('span', 'card-id', 'ISS-' + t.id));
         const main = el('div');
         main.appendChild(el('div', 'list-row-title', t.title));
@@ -384,18 +415,20 @@ import {api, newWriteKey, isLiveChange} from '/assets/rain.js';
   }
 
   async function loadComments(ticketId) {
+    const serial = ++commentRequest;
     try {
-      const serial = ++commentRequest;
       const comments = await pages(q => api.listComments(ticketId, q), {size:100, sort:'id'}, () => serial === commentRequest && state.activeTicket?.id === ticketId);
       if (!comments) return;
       state.comments = comments;
       renderComments();
     } catch (e) {
-      toast(e.message);
+      if (serial === commentRequest) toast(e.message);
     }
   }
 
   function openDrawer(ticket) {
+    ++drawerGeneration;
+    $('drawer-wrap').ticketId = ticket.id;
     state.comments = [];
     renderComments();
     state.activeTicket = ticket;
@@ -412,6 +445,7 @@ import {api, newWriteKey, isLiveChange} from '/assets/rain.js';
   }
 
   function closeDrawer() {
+    ++drawerGeneration;
     ++commentRequest;
     state.activeTicket = null;
     $('comment-input').value = '';
@@ -539,6 +573,7 @@ import {api, newWriteKey, isLiveChange} from '/assets/rain.js';
     e.preventDefault();
     if (!state.activeTicket) return;
     $('edit-err').textContent = '';
+    const generation = drawerGeneration;
     try {
       const id = state.activeTicket.id;
       const updated = await api.updateTicket(id, {
@@ -548,31 +583,34 @@ import {api, newWriteKey, isLiveChange} from '/assets/rain.js';
         body: $('edit-body').value.trim(),
         status: $('edit-status').value,
       });
-      if (state.activeTicket?.id !== id) return;
+      if (generation !== drawerGeneration) return;
       Object.assign(state.activeTicket, updated);
       await loadTickets(true);
+      if (generation !== drawerGeneration) return;
       $('drawer-title').textContent = updated.title;
       renderBoard();
       toast('Saved ISS-' + updated.id);
     } catch (err) {
-      $('edit-err').textContent = err.message;
+      if (generation === drawerGeneration) $('edit-err').textContent = err.message;
     }
   });
 
   $('form-comment').addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!state.activeTicket) return;
-    const body = $('comment-input').value.trim();
+    const generation = drawerGeneration;
+    const draft = $('comment-input').value;
+    const body = draft.trim();
     if (!body) return;
     try {
       const id = state.activeTicket.id;
       await submitOnce(e.target, [id,body], key => api.createComment(id,{body},key));
-      if (state.activeTicket?.id !== id) return;
-      $('comment-input').value = '';
+      if (generation !== drawerGeneration) return;
+      if ($('comment-input').value === draft) $('comment-input').value = '';
       await loadComments(id);
-      toast('Comment posted');
+      if (generation === drawerGeneration) toast('Comment posted');
     } catch (err) {
-      toast(err.message);
+      if (generation === drawerGeneration) toast(err.message);
     }
   });
 
