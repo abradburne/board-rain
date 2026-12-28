@@ -119,7 +119,7 @@ priv fn slice_allowed(user: Principal, req: http.Request) -> Option<bool> needs 
     }
 }
 
-priv fn slice_action(user: Principal, req: http.Request) -> Option<http.Response> needs { Authorized, Cookies, Trace, sql.Db, Live, std.sys.Clock } fails { sql.Error } {
+priv fn slice_action(user: Principal, req: http.Request) -> Option<http.Response> needs { Authorized, Cookies, Trace, sql.Db, Live, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     match typed_route(req) {
         .Some(.Op_createWorkspace) => .Some(handle_createWorkspace(user, req)?),
         .Some(.Op_listWorkspaces) => .Some(handle_listWorkspaces(user, req)?),

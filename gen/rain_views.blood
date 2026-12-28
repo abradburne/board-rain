@@ -2,29 +2,29 @@
 namespace app
 
 // Only trusted templates and framework HTML builders produce slot values.
-// Backed by Blood's compiler-sealed `http.SafeHtml` (ready for `pkg/html.Html` in Blood v0.0.23).
-pub struct Markup { priv safe: http.SafeHtml }
+// Backed by Blood's compiler-sealed `html.Html` (`pkg/html`).
+pub struct Markup { priv safe: html.Html }
 
-pub fn Markup.empty() -> Markup { Markup { safe: http.HtmlBuf.new().finish() } }
+pub fn Markup.empty() -> Markup { Markup { safe: html.Html.empty() } }
 
-pub fn Markup.from_safe(move s: http.SafeHtml) -> Markup { Markup { safe: move s } }
+pub fn Markup.from_safe(move s: html.Html) -> Markup { Markup { safe: move s } }
 
 pub fn Markup.as_str(m: Markup) -> view str { m.safe.as_str() }
 
-pub fn Markup.into_safe(move m: Markup) -> http.SafeHtml {
+pub fn Markup.into_safe(move m: Markup) -> html.Html {
     let Markup { safe } = m
     safe
 }
 
 pub fn Markup.append(mut output: Markup, child: Markup) {
-    let buf = http.HtmlBuf.with_capacity(output.as_str().len() + child.as_str().len())
-    buf.safe(output.safe)
-    buf.safe(child.safe)
+    let buf = html.Buffer.with_capacity(output.as_str().len() + child.as_str().len())
+    buf.html(output.safe)
+    buf.html(child.safe)
     output.safe = buf.finish()
 }
 
 pub fn view_text(value: str) -> Markup {
-    let buf = http.HtmlBuf.with_capacity(value.len())
+    let buf = html.Buffer.with_capacity(value.len())
     buf.text(value)
     Markup { safe: buf.finish() }
 }
@@ -33,76 +33,76 @@ pub fn view_text(value: str) -> Markup {
 /// Query-only links preserve the current path and filters without JavaScript.
 pub fn pagination(meta: PageInfo, label: str = "Pagination") -> Markup {
     let cap = 96u64 + label.len() + meta.previous.len() + meta.next.len() + meta.base.len() * 6u64
-    let buf = http.HtmlBuf.with_capacity(cap)
-    buf.raw("<nav aria-label=\"")
+    let buf = html.Buffer.with_capacity(cap)
+    buf.raw_trusted("<nav aria-label=\"")
     buf.text(label)
-    buf.raw("\">")
+    buf.raw_trusted("\">")
     if !meta.previous.is_empty() {
-        buf.raw("<a rel=\"prev\" href=\"")
+        buf.raw_trusted("<a rel=\"prev\" href=\"")
         buf.text(meta.previous)
-        buf.raw("\">Previous</a> ")
+        buf.raw_trusted("\">Previous</a> ")
     }
     if meta.page > 0 {
         let start = if meta.page > 3 { meta.page - 2 } else { 1 }
         let n: i64 = start
         if start > 1 {
-            buf.raw("<a href=\"")
+            buf.raw_trusted("<a href=\"")
             buf.text(meta.base)
-            buf.raw("&amp;page=1\">1</a> … ")
+            buf.raw_trusted("&amp;page=1\">1</a> … ")
         }
         loop {
             if n > meta.pages || n > meta.page + 2 { break }
             if n == meta.page {
-                buf.raw("<span aria-current=\"page\">")
+                buf.raw_trusted("<span aria-current=\"page\">")
                 buf.i64(n)
-                buf.raw("</span> ")
+                buf.raw_trusted("</span> ")
             } else {
-                buf.raw("<a href=\"")
+                buf.raw_trusted("<a href=\"")
                 buf.text(meta.base)
-                buf.raw("&amp;page=")
+                buf.raw_trusted("&amp;page=")
                 buf.i64(n)
-                buf.raw("\">")
+                buf.raw_trusted("\">")
                 buf.i64(n)
-                buf.raw("</a> ")
+                buf.raw_trusted("</a> ")
             }
             n += 1
         }
         if n <= meta.pages {
-            buf.raw("… <a href=\"")
+            buf.raw_trusted("… <a href=\"")
             buf.text(meta.base)
-            buf.raw("&amp;page=")
+            buf.raw_trusted("&amp;page=")
             buf.i64(meta.pages)
-            buf.raw("\">")
+            buf.raw_trusted("\">")
             buf.i64(meta.pages)
-            buf.raw("</a> ")
+            buf.raw_trusted("</a> ")
         }
-        buf.raw("<span role=\"status\">")
+        buf.raw_trusted("<span role=\"status\">")
         buf.i64(meta.total)
-        buf.raw(" results</span> ")
+        buf.raw_trusted(" results</span> ")
     }
     if !meta.next.is_empty() {
-        buf.raw("<a rel=\"next\" href=\"")
+        buf.raw_trusted("<a rel=\"next\" href=\"")
         buf.text(meta.next)
-        buf.raw("\">Next</a>")
+        buf.raw_trusted("\">Next</a>")
     }
-    buf.raw("</nav>")
+    buf.raw_trusted("</nav>")
     Markup { safe: buf.finish() }
 }
 
 priv fn view_board(v_account_id: i64, v_has_workspaces: bool, v_logout: Markup, v_name: str, v_open_ticket_count: i64, v_workspace_count: i64, v_workspaces: [Workspace]) -> Markup {
-    let html = http.HtmlBuf.with_capacity(1206u64)
-    append_view_board(mut html, v_account_id, v_has_workspaces, v_logout, v_name, v_open_ticket_count, v_workspace_count, v_workspaces)
-    Markup.from_safe(html.finish())
+    let buf = html.Buffer.with_capacity(1206u64)
+    append_view_board(mut buf, v_account_id, v_has_workspaces, v_logout, v_name, v_open_ticket_count, v_workspace_count, v_workspaces)
+    Markup.from_safe(buf.finish())
 }
 
-priv fn append_view_board(mut html: http.HtmlBuf, v_account_id: i64, v_has_workspaces: bool, v_logout: Markup, v_name: str, v_open_ticket_count: i64, v_workspace_count: i64, v_workspaces: [Workspace]) {
-    html.raw(r#####"<link rel="stylesheet" href="/assets/board.css">
+priv fn append_view_board(mut buf: html.Buffer, v_account_id: i64, v_has_workspaces: bool, v_logout: Markup, v_name: str, v_open_ticket_count: i64, v_workspace_count: i64, v_workspaces: [Workspace]) {
+    buf.raw_trusted(r#####"<link rel="stylesheet" href="/assets/board.css">
 <div class="app-shell" id="board-root" data-account-id=""#####)
-    html.i64(v_account_id)
-    html.raw(r#####"">
+    buf.i64(v_account_id)
+    buf.raw_trusted(r#####"">
   "#####)
-    append_view_sidebar(mut html, v_account_id, v_has_workspaces, v_logout, v_name, v_open_ticket_count, v_workspace_count, v_workspaces)
-    html.raw(r#####"
+    append_view_sidebar(mut buf, v_account_id, v_has_workspaces, v_logout, v_name, v_open_ticket_count, v_workspace_count, v_workspaces)
+    buf.raw_trusted(r#####"
 
   <main class="main">
     <header class="topbar">
@@ -131,11 +131,11 @@ priv fn append_view_board(mut html: http.HtmlBuf, v_account_id: i64, v_has_works
 </div>
 
 "#####)
-    append_view_modals(mut html)
-    html.raw(r#####"
+    append_view_modals(mut buf)
+    buf.raw_trusted(r#####"
 "#####)
-    append_view_drawer(mut html)
-    html.raw(r#####"
+    append_view_drawer(mut buf)
+    buf.raw_trusted(r#####"
 
 <script type="module" src="/assets/board.js"></script>
 "#####)
@@ -155,18 +155,18 @@ priv fn render_view_board(p: ViewBoard) -> Markup {
     view_board(p.account_id, p.has_workspaces, p.logout, p.name, p.open_ticket_count, p.workspace_count, p.workspaces)
 }
 
-priv fn append_view_board_props(mut html: http.HtmlBuf, p: ViewBoard) {
-    append_view_board(mut html, p.account_id, p.has_workspaces, p.logout, p.name, p.open_ticket_count, p.workspace_count, p.workspaces)
+priv fn append_view_board_props(mut buf: html.Buffer, p: ViewBoard) {
+    append_view_board(mut buf, p.account_id, p.has_workspaces, p.logout, p.name, p.open_ticket_count, p.workspace_count, p.workspaces)
 }
 
 priv fn view_drawer() -> Markup {
-    let html = http.HtmlBuf.with_capacity(1547u64)
-    append_view_drawer(mut html)
-    Markup.from_safe(html.finish())
+    let buf = html.Buffer.with_capacity(1547u64)
+    append_view_drawer(mut buf)
+    Markup.from_safe(buf.finish())
 }
 
-priv fn append_view_drawer(mut html: http.HtmlBuf) {
-    html.raw(r#####"<div class="drawer-wrap" id="drawer-wrap">
+priv fn append_view_drawer(mut buf: html.Buffer) {
+    buf.raw_trusted(r#####"<div class="drawer-wrap" id="drawer-wrap">
   <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
     <div class="drawer-head">
       <span class="card-id" id="drawer-id">#1</span>
@@ -198,17 +198,17 @@ priv fn append_view_drawer(mut html: http.HtmlBuf) {
 }
 
 priv fn view_home(v_logout: Markup, v_name: str) -> Markup {
-    let html = http.HtmlBuf.with_capacity(31u64 + v_name.len() + v_logout.as_str().len())
-    append_view_home(mut html, v_logout, v_name)
-    Markup.from_safe(html.finish())
+    let buf = html.Buffer.with_capacity(31u64 + v_name.len() + v_logout.as_str().len())
+    append_view_home(mut buf, v_logout, v_name)
+    Markup.from_safe(buf.finish())
 }
 
-priv fn append_view_home(mut html: http.HtmlBuf, v_logout: Markup, v_name: str) {
-    html.raw(r#####"<main><h1>Welcome, "#####)
-    html.text(v_name)
-    html.raw(r#####"</h1>"#####)
-    html.safe(v_logout.safe)
-    html.raw(r#####"</main>"#####)
+priv fn append_view_home(mut buf: html.Buffer, v_logout: Markup, v_name: str) {
+    buf.raw_trusted(r#####"<main><h1>Welcome, "#####)
+    buf.text(v_name)
+    buf.raw_trusted(r#####"</h1>"#####)
+    buf.html(v_logout.safe)
+    buf.raw_trusted(r#####"</main>"#####)
 }
 
 pub struct ViewHome {
@@ -220,33 +220,33 @@ priv fn render_view_home(p: ViewHome) -> Markup {
     view_home(p.logout, p.name)
 }
 
-priv fn append_view_home_props(mut html: http.HtmlBuf, p: ViewHome) {
-    append_view_home(mut html, p.logout, p.name)
+priv fn append_view_home_props(mut buf: html.Buffer, p: ViewHome) {
+    append_view_home(mut buf, p.logout, p.name)
 }
 
 priv fn view_layout(v_content: Markup, v_flash: str, v_runtime: Markup, v_title: str) -> Markup {
-    let html = http.HtmlBuf.with_capacity(310u64 + v_title.len() + v_flash.len() + v_content.as_str().len() + v_runtime.as_str().len())
-    append_view_layout(mut html, v_content, v_flash, v_runtime, v_title)
-    Markup.from_safe(html.finish())
+    let buf = html.Buffer.with_capacity(310u64 + v_title.len() + v_flash.len() + v_content.as_str().len() + v_runtime.as_str().len())
+    append_view_layout(mut buf, v_content, v_flash, v_runtime, v_title)
+    Markup.from_safe(buf.finish())
 }
 
-priv fn append_view_layout(mut html: http.HtmlBuf, v_content: Markup, v_flash: str, v_runtime: Markup, v_title: str) {
-    html.raw(r#####"<!doctype html>
+priv fn append_view_layout(mut buf: html.Buffer, v_content: Markup, v_flash: str, v_runtime: Markup, v_title: str) {
+    buf.raw_trusted(r#####"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>"#####)
-    html.text(v_title)
-    html.raw(r#####"</title>
+    buf.text(v_title)
+    buf.raw_trusted(r#####"</title>
 <link rel="stylesheet" href="/assets/base.css">
 </head><body>
 <div id="rain-flash" role="status" aria-live="polite">"#####)
-    html.text(v_flash)
-    html.raw(r#####"</div>
+    buf.text(v_flash)
+    buf.raw_trusted(r#####"</div>
 <div id="rain-page">"#####)
-    html.safe(v_content.safe)
-    html.raw(r#####"</div>
+    buf.html(v_content.safe)
+    buf.raw_trusted(r#####"</div>
 "#####)
-    html.safe(v_runtime.safe)
-    html.raw(r#####"
+    buf.html(v_runtime.safe)
+    buf.raw_trusted(r#####"
 </body></html>
 "#####)
 }
@@ -262,20 +262,20 @@ priv fn render_view_layout(p: ViewLayout) -> Markup {
     view_layout(p.content, p.flash, p.runtime, p.title)
 }
 
-priv fn append_view_layout_props(mut html: http.HtmlBuf, p: ViewLayout) {
-    append_view_layout(mut html, p.content, p.flash, p.runtime, p.title)
+priv fn append_view_layout_props(mut buf: html.Buffer, p: ViewLayout) {
+    append_view_layout(mut buf, p.content, p.flash, p.runtime, p.title)
 }
 
 priv fn view_logout(v_csrf: Markup) -> Markup {
-    let html = http.HtmlBuf.with_capacity(119u64 + v_csrf.as_str().len())
-    append_view_logout(mut html, v_csrf)
-    Markup.from_safe(html.finish())
+    let buf = html.Buffer.with_capacity(119u64 + v_csrf.as_str().len())
+    append_view_logout(mut buf, v_csrf)
+    Markup.from_safe(buf.finish())
 }
 
-priv fn append_view_logout(mut html: http.HtmlBuf, v_csrf: Markup) {
-    html.raw(r#####"<form method="post" action="/auth/logout" data-rain-form data-redirect="/">"#####)
-    html.safe(v_csrf.safe)
-    html.raw(r#####"<button id="logout">Sign out</button></form>"#####)
+priv fn append_view_logout(mut buf: html.Buffer, v_csrf: Markup) {
+    buf.raw_trusted(r#####"<form method="post" action="/auth/logout" data-rain-form data-redirect="/">"#####)
+    buf.html(v_csrf.safe)
+    buf.raw_trusted(r#####"<button id="logout">Sign out</button></form>"#####)
 }
 
 pub struct ViewLogout {
@@ -286,18 +286,18 @@ priv fn render_view_logout(p: ViewLogout) -> Markup {
     view_logout(p.csrf)
 }
 
-priv fn append_view_logout_props(mut html: http.HtmlBuf, p: ViewLogout) {
-    append_view_logout(mut html, p.csrf)
+priv fn append_view_logout_props(mut buf: html.Buffer, p: ViewLogout) {
+    append_view_logout(mut buf, p.csrf)
 }
 
 priv fn view_modals() -> Markup {
-    let html = http.HtmlBuf.with_capacity(2746u64)
-    append_view_modals(mut html)
-    Markup.from_safe(html.finish())
+    let buf = html.Buffer.with_capacity(2746u64)
+    append_view_modals(mut buf)
+    Markup.from_safe(buf.finish())
 }
 
-priv fn append_view_modals(mut html: http.HtmlBuf) {
-    html.raw(r#####"<div class="backdrop" id="modal-ws" role="dialog" aria-modal="true" aria-labelledby="modal-ws-title">
+priv fn append_view_modals(mut buf: html.Buffer) {
+    buf.raw_trusted(r#####"<div class="backdrop" id="modal-ws" role="dialog" aria-modal="true" aria-labelledby="modal-ws-title">
   <div class="modal">
     <div class="modal-head"><h2 id="modal-ws-title">Create workspace</h2><button class="icon-btn" data-close="modal-ws">&times;</button></div>
     <form id="form-ws">
@@ -338,13 +338,13 @@ priv fn append_view_modals(mut html: http.HtmlBuf) {
 }
 
 priv fn view_sidebar(v_account_id: i64, v_has_workspaces: bool, v_logout: Markup, v_name: str, v_open_ticket_count: i64, v_workspace_count: i64, v_workspaces: [Workspace]) -> Markup {
-    let html = http.HtmlBuf.with_capacity(2041u64 + v_name.len() + v_logout.as_str().len())
-    append_view_sidebar(mut html, v_account_id, v_has_workspaces, v_logout, v_name, v_open_ticket_count, v_workspace_count, v_workspaces)
-    Markup.from_safe(html.finish())
+    let buf = html.Buffer.with_capacity(2041u64 + v_name.len() + v_logout.as_str().len())
+    append_view_sidebar(mut buf, v_account_id, v_has_workspaces, v_logout, v_name, v_open_ticket_count, v_workspace_count, v_workspaces)
+    Markup.from_safe(buf.finish())
 }
 
-priv fn append_view_sidebar(mut html: http.HtmlBuf, v_account_id: i64, v_has_workspaces: bool, v_logout: Markup, v_name: str, v_open_ticket_count: i64, v_workspace_count: i64, v_workspaces: [Workspace]) {
-    html.raw(r#####"<aside class="sidebar">
+priv fn append_view_sidebar(mut buf: html.Buffer, v_account_id: i64, v_has_workspaces: bool, v_logout: Markup, v_name: str, v_open_ticket_count: i64, v_workspace_count: i64, v_workspaces: [Workspace]) {
+    buf.raw_trusted(r#####"<aside class="sidebar">
   <div class="sb-brand">
     <div class="sb-mark">B</div>
     <span class="sb-title">Board</span>
@@ -354,38 +354,38 @@ priv fn append_view_sidebar(mut html: http.HtmlBuf, v_account_id: i64, v_has_wor
   <div class="sb-section">
     <div class="sb-label">
       <span>Workspaces (<span id="ws-count-label">"#####)
-    html.i64(v_workspace_count)
-    html.raw(r#####"</span>)</span>
+    buf.i64(v_workspace_count)
+    buf.raw_trusted(r#####"</span>)</span>
       <button class="icon-btn" id="btn-new-ws" title="New workspace">+</button>
     </div>
     <div class="ws-list" id="ws-list">
       "#####)
     if v_has_workspaces {
-        html.raw(r#####"
+        buf.raw_trusted(r#####"
         "#####)
         for l_ws in v_workspaces {
-            html.raw(r#####"
+            buf.raw_trusted(r#####"
           <button class="nav-item" data-ws-id=""#####)
-            html.i64(l_ws.id)
-            html.raw(r#####"">
+            buf.i64(l_ws.id)
+            buf.raw_trusted(r#####"">
             <span class="nav-dot dot-idle"></span>
             <span>"#####)
-            html.text(l_ws.name)
-            html.raw(r#####"</span>
+            buf.text(l_ws.name)
+            buf.raw_trusted(r#####"</span>
             <span class="nav-count">#"#####)
-            html.i64(l_ws.id)
-            html.raw(r#####"</span>
+            buf.i64(l_ws.id)
+            buf.raw_trusted(r#####"</span>
           </button>
         "#####)
         }
-        html.raw(r#####"
+        buf.raw_trusted(r#####"
       "#####)
     } else {
-        html.raw(r#####"
+        buf.raw_trusted(r#####"
         <div class="ws-empty">No workspaces yet</div>
       "#####)
     }
-    html.raw(r#####"
+    buf.raw_trusted(r#####"
     </div>
   </div>
 
@@ -393,8 +393,8 @@ priv fn append_view_sidebar(mut html: http.HtmlBuf, v_account_id: i64, v_has_wor
     <div class="sb-label"><span>Views</span></div>
     <div class="filter-list" id="status-filters">
       <button class="nav-item active" data-status="">All tickets <span class="nav-count" id="cnt-all">"#####)
-    html.i64(v_open_ticket_count)
-    html.raw(r#####"</span></button>
+    buf.i64(v_open_ticket_count)
+    buf.raw_trusted(r#####"</span></button>
       <button class="nav-item" data-status="open"><span class="nav-dot dot-open"></span>Open <span class="nav-count" id="cnt-open">0</span></button>
       <button class="nav-item" data-status="in_progress"><span class="nav-dot dot-in_progress"></span>In Progress <span class="nav-count" id="cnt-progress">0</span></button>
       <button class="nav-item" data-status="done"><span class="nav-dot dot-done"></span>Done <span class="nav-count" id="cnt-done">0</span></button>
@@ -411,16 +411,16 @@ priv fn append_view_sidebar(mut html: http.HtmlBuf, v_account_id: i64, v_has_wor
       <div class="avatar" id="user-avatar">U</div>
       <div class="user-meta">
         <div class="user-name" id="user-name">"#####)
-    html.text(v_name)
-    html.raw(r#####"</div>
+    buf.text(v_name)
+    buf.raw_trusted(r#####"</div>
         <div class="user-id" id="user-id">Account #"#####)
-    html.i64(v_account_id)
-    html.raw(r#####"</div>
+    buf.i64(v_account_id)
+    buf.raw_trusted(r#####"</div>
       </div>
     </div>
     <div class="logout-wrap">"#####)
-    html.safe(v_logout.safe)
-    html.raw(r#####"</div>
+    buf.html(v_logout.safe)
+    buf.raw_trusted(r#####"</div>
   </div>
 </aside>
 "#####)
@@ -440,35 +440,35 @@ priv fn render_view_sidebar(p: ViewSidebar) -> Markup {
     view_sidebar(p.account_id, p.has_workspaces, p.logout, p.name, p.open_ticket_count, p.workspace_count, p.workspaces)
 }
 
-priv fn append_view_sidebar_props(mut html: http.HtmlBuf, p: ViewSidebar) {
-    append_view_sidebar(mut html, p.account_id, p.has_workspaces, p.logout, p.name, p.open_ticket_count, p.workspace_count, p.workspaces)
+priv fn append_view_sidebar_props(mut buf: html.Buffer, p: ViewSidebar) {
+    append_view_sidebar(mut buf, p.account_id, p.has_workspaces, p.logout, p.name, p.open_ticket_count, p.workspace_count, p.workspaces)
 }
 
 priv fn view_signin(v_csrf: Markup, v_signup: Markup) -> Markup {
-    let html = http.HtmlBuf.with_capacity(1570u64 + v_csrf.as_str().len() + v_signup.as_str().len() + v_csrf.as_str().len())
-    append_view_signin(mut html, v_csrf, v_signup)
-    Markup.from_safe(html.finish())
+    let buf = html.Buffer.with_capacity(1570u64 + v_csrf.as_str().len() + v_signup.as_str().len() + v_csrf.as_str().len())
+    append_view_signin(mut buf, v_csrf, v_signup)
+    Markup.from_safe(buf.finish())
 }
 
-priv fn append_view_signin(mut html: http.HtmlBuf, v_csrf: Markup, v_signup: Markup) {
-    html.raw(r#####"<link rel="stylesheet" href="/assets/signin.css">
+priv fn append_view_signin(mut buf: html.Buffer, v_csrf: Markup, v_signup: Markup) {
+    buf.raw_trusted(r#####"<link rel="stylesheet" href="/assets/signin.css">
 <div class="auth-wrap">
 <main class="auth-card">
 <div class="brand-row"><div class="brand-mark">B</div><span class="brand-name">Board</span><span class="brand-tag">Rain v0.0.3</span></div>
 <h1>Welcome back</h1>
 <p class="auth-sub">Multi-tenant issue tracker with live sync, vertical slices, and idempotent writes.</p>
 <form action="/auth/login" method="post" data-rain-form data-redirect="/">"#####)
-    html.safe(v_csrf.safe)
-    html.raw(r#####"<label>Username<input name="name" autocomplete="username" maxlength="48" placeholder="ada" required></label>
+    buf.html(v_csrf.safe)
+    buf.raw_trusted(r#####"<label>Username<input name="name" autocomplete="username" maxlength="48" placeholder="ada" required></label>
 <label>Password<input type="password" name="password" autocomplete="current-password" placeholder="At least 12 characters" minlength="12" required></label>
 <button value="login">Sign in</button>"#####)
-    html.safe(v_signup.safe)
-    html.raw(r#####"<p role="alert"></p></form>
+    buf.html(v_signup.safe)
+    buf.raw_trusted(r#####"<p role="alert"></p></form>
 <details><summary><span class="recover">Use a recovery code</span><span class="back">&larr; Back to sign in</span></summary>
 <small>Ask an operator for a private code. It expires in 15 minutes. Resetting your password signs you out on every device.</small>
 <form action="/auth/recover" method="post" data-rain-form data-redirect="/">"#####)
-    html.safe(v_csrf.safe)
-    html.raw(r#####"
+    buf.html(v_csrf.safe)
+    buf.raw_trusted(r#####"
 <label>Username<input name="name" autocomplete="username" maxlength="48" required></label>
 <label>Recovery code<input type="password" name="code" autocomplete="one-time-code" minlength="64" maxlength="64" required></label>
 <label>New password<input type="password" name="password" autocomplete="new-password" placeholder="At least 12 characters" minlength="12" required></label>
@@ -487,11 +487,11 @@ priv fn render_view_signin(p: ViewSignin) -> Markup {
     view_signin(p.csrf, p.signup)
 }
 
-priv fn append_view_signin_props(mut html: http.HtmlBuf, p: ViewSignin) {
-    append_view_signin(mut html, p.csrf, p.signup)
+priv fn append_view_signin_props(mut buf: html.Buffer, p: ViewSignin) {
+    append_view_signin(mut buf, p.csrf, p.signup)
 }
 
 
 priv const VIEW_POLICY: str = "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; frame-src 'none'; object-src 'none'; form-action 'self'; img-src 'self' data: blob:; style-src 'self'; connect-src 'self' https: http://127.0.0.1:*; script-src 'self'; script-src-attr 'none'"
 
-priv const VIEW_VERSION: str = "97ec7502f483ab08212972fbc73301e911134e9adb444ac18e406cacb22db102"
+priv const VIEW_VERSION: str = "010024eddbd03028cdc85c87057cec38c42753cb4347bc8472d3fe62a917d622"

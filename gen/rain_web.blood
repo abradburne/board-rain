@@ -1097,6 +1097,14 @@ priv fn form_request(req: http.Request) -> bool {
     value == mime || value.split(";")[0].trim() == mime
 }
 
+/// Return the URL-decoded value of query parameter `name`, or `""` if absent or invalid UTF-8.
+pub fn query_param(req: http.Request, name: str) -> str {
+    let text = std.text.from_utf8_slice(req.query()) ?? return ""
+    if text.is_empty() { return "" }
+    let params = http.Form.parse(text)
+    http.Form.get_cloned(params, name) ?? ""
+}
+
 /// Positive keyset cursor. Scope both the anchor and result rows to the authorized collection.
 @derive(Copy, Eq)
 pub enum Window { Latest, Before(i64), After(i64), Around(i64) }
@@ -1248,7 +1256,15 @@ priv fn write_location(path: str) -> bool {
 pub fn write_response<T: std.Json>(req: http.Request, outcome: WriteOutcome<T>, location: str = "", message: str = "")
     -> http.Response needs { Cookies, Trace, sql.Db, std.sys.Clock }
 {
-    write_response_with(req, outcome, |value: T| -> http.Response { http.Response.json(201,value) }, location, message)
+    write_response_status(req, outcome, 201u16, location, message)
+}
+
+/// Like `write_response`, with an explicit HTTP status code (e.g. `200u16` for
+/// idempotent state transitions like archive or cancel).
+pub fn write_response_status<T: std.Json>(req: http.Request, outcome: WriteOutcome<T>, status: u16, location: str = "", message: str = "")
+    -> http.Response needs { Cookies, Trace, sql.Db, std.sys.Clock }
+{
+    write_response_with(req, outcome, |value: T| -> http.Response { http.Response.json(status, value) }, location, message)
 }
 
 /// Render a typed application result after commit, sharing the same denial,
@@ -1315,12 +1331,12 @@ priv fn invalid_headers() -> http.Response {
 }
 
 priv fn hidden_field(name: str, value: str) -> Markup {
-    let buf = http.HtmlBuf.with_capacity(48u64 + name.len() + value.len())
-    buf.raw("<input type=\"hidden\" name=\"")
+    let buf = html.Buffer.with_capacity(48u64 + name.len() + value.len())
+    buf.raw_trusted("<input type=\"hidden\" name=\"")
     buf.text(name)
-    buf.raw("\" value=\"")
+    buf.raw_trusted("\" value=\"")
     buf.text(value)
-    buf.raw("\">")
+    buf.raw_trusted("\">")
     Markup.from_safe(buf.finish())
 }
 
@@ -1399,18 +1415,18 @@ priv fn render_page<T: std.Json>(req: http.Request, component: str, title: str, 
         if visit { return private_variant(response.with_header("X-Inertia","true")) }
         return private_variant(move response)
     }
-    let assets_buf = http.HtmlBuf.with_capacity(192u64 + VIEW_VERSION.len() + metadata.len() + BROWSER_PATH.len())
-    assets_buf.raw("<span hidden id=\"rain-version\">")
-    assets_buf.raw(VIEW_VERSION)
-    assets_buf.raw("</span><span hidden id=\"rain-initial\">")
+    let assets_buf = html.Buffer.with_capacity(192u64 + VIEW_VERSION.len() + metadata.len() + BROWSER_PATH.len())
+    assets_buf.raw_trusted("<span hidden id=\"rain-version\">")
+    assets_buf.raw_trusted(VIEW_VERSION)
+    assets_buf.raw_trusted("</span><span hidden id=\"rain-initial\">")
     assets_buf.text(metadata)
-    assets_buf.raw("}</span><script src=\"")
-    assets_buf.raw(BROWSER_PATH)
-    assets_buf.raw("\" defer></script>")
+    assets_buf.raw_trusted("}</span><script src=\"")
+    assets_buf.raw_trusted(BROWSER_PATH)
+    assets_buf.raw_trusted("\" defer></script>")
     let assets = Markup.from_safe(assets_buf.finish())
-    let html = http.HtmlBuf.with_capacity(512u64 + content.as_str().len() + flash.len() + assets.as_str().len() + title.len())
-    append_view_layout(mut html, content, flash, assets, title)
-    private_variant(http.Response.html(200, html.finish()))
+    let buf = html.Buffer.with_capacity(512u64 + content.as_str().len() + flash.len() + assets.as_str().len() + title.len())
+    append_view_layout(mut buf, content, flash, assets, title)
+    private_variant(http.Response.html(200, buf.finish()))
 }
 
 priv fn csrf_valid(req: http.Request, raw: str) -> bool needs { Cookies } {
@@ -1534,7 +1550,16 @@ priv fn authenticate(req: http.Request, register: bool, registration: str) -> ht
         id = candidate.id
     }
     if id == 0 { return http.Response.error_json(403,"invitation","A valid invitation is required") }
-    let .Some(raw) = Sessions.issue(id,verified_salt)? else { return http.Response.error_json(401,"credentials","Incorrect name or password") }
+    let issued = match try Sessions.issue(id,verified_salt) {
+        .Ok(v) => v,
+        .Err(err) => {
+            if register {
+                return http.Response.error_json(503,"session_unavailable","Account created. Sign in with your name and password")
+            }
+            fail err
+        },
+    }
+    let .Some(raw) = issued else { return http.Response.error_json(401,"credentials","Incorrect name or password") }
     let previous = session_key(req)
     if !previous.is_empty() { Sessions.revoke(previous)?; Live.revoke(previous) }
     let rain_form = req.header("x-rain-form") ?? ""
@@ -1550,11 +1575,11 @@ priv fn unauthorized() -> http.Response { http.Response.error_json(401,"unauthen
 
 priv fn registration_form(mode: str) -> Markup {
     if mode != "open" && mode != "invite" { return Markup.empty() }
-    let buf = http.HtmlBuf.with_capacity(200u64)
+    let buf = html.Buffer.with_capacity(200u64)
     if mode == "invite" {
-        buf.raw(r#"<label>Invitation for new accounts<input name="invitation" type="password" autocomplete="off" maxlength="64"></label>"#)
+        buf.raw_trusted(r#"<label>Invitation for new accounts<input name="invitation" type="password" autocomplete="off" maxlength="64"></label>"#)
     }
-    buf.raw(r#"<button formaction="/auth/register" value="register">Create account</button>"#)
+    buf.raw_trusted(r#"<button formaction="/auth/register" value="register">Create account</button>"#)
     Markup.from_safe(buf.finish())
 }
 
@@ -1689,10 +1714,10 @@ priv fn guarded_finish(req: http.Request, token: str, move response: http.Respon
             429 => "Try again in a minute.",
             _ => "Check your account name and request a fresh recovery code if needed.",
         }
-        let buf = http.HtmlBuf.with_capacity(256u64 + message.len())
-        buf.raw("<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'><title>Reset password</title><main><h1>Password unchanged</h1><p>")
+        let buf = html.Buffer.with_capacity(256u64 + message.len())
+        buf.raw_trusted("<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'><title>Reset password</title><main><h1>Password unchanged</h1><p>")
         buf.text(message)
-        buf.raw("</p><a href='/'>Return to sign in</a></main>")
+        buf.raw_trusted("</p><a href='/'>Return to sign in</a></main>")
         return web_after(req,http.Response.html(response.status,buf.finish()))
     }
     if form_request(req) && response.status >= 400 && response.status < 500 && (req.route_id() == 900001 || req.route_id() == 900002) && response.status != 403 {
@@ -2323,6 +2348,21 @@ priv fn as_user(cookie: str, method: http.Method, path: str, body: str = "") -> 
     http.call_req(req)
 }
 
+pub fn test_get(path: str, cookie: str = "") -> http.TestReq {
+    let req = http.TestReq.new(.Get, path)
+    if !cookie.is_empty() { req = req.header("Cookie", cookie) }
+    req
+}
+
+pub fn test_post_json(path: str, cookie: str, body: str, key: str = "") -> http.TestReq {
+    let req = http.TestReq.new(.Post, path).header("Content-Type", "application/json")
+    if !cookie.is_empty() {
+        req = req.header("Cookie", cookie).header("X-CSRF-Token", csrf_token(cookie_value(cookie, "rain_session"), ""))
+    }
+    if !key.is_empty() { req = req.header("Idempotency-Key", key) }
+    req.body_text(body)
+}
+
 priv fn exercise_access() needs { sql.Db, Sessions, std.sys.Clock } fails { sql.Error } {
     assert Sessions.issue(1,"stale")?.is_none()
     let .Some(first) = Sessions.issue(1,"sample")? else { fail sql.Error.Internal }
@@ -2550,6 +2590,21 @@ test "a flash failure cannot hide successful recovery or a fresh session" {
         assert signed.status == 200
         assert signed.has_header("Set-Cookie")
         assert Trace.snapshot().stages.contains("FlashSkipped")
+    }
+}
+
+test "registration reports account creation if session storage fails" {
+    provide { FrameworkTests } {
+        install_runtime()?
+        let seed = fingerprint("reg-seed")
+        sql.exec_script("CREATE TRIGGER block_reg_session BEFORE INSERT ON rain_access BEGIN SELECT RAISE(ABORT,'blocked'); END")?
+        let req = http.TestReq.new(.Post,"/auth/register").header("Cookie","rain_csrf=$seed").header("Content-Type","application/json").header("X-CSRF-Token",csrf_token("",seed))
+        let res = http.call_req(req.body_text(std.json.encode(Credentials { name:"Ada",password:"Correct horse battery" })))
+        assert res.status == 503
+        let body = res.body_text()?
+        assert body.contains("session_unavailable")
+        assert body.contains("Account created. Sign in with your name and password")
+        assert sql"SELECT count(*) FROM rain_accounts WHERE lower(name)='ada'".scalar<i64>()? == 1
     }
 }
 
@@ -3109,4 +3164,58 @@ test "sealed Markup escapes text, composes slots, and feeds HttpResponse without
     assert resp.status == 200
     assert resp.content_type == "text/html; charset=utf-8"
     if resp.body is .Text(body) { assert body.contains("&lt;script&gt;") } else { assert false }
+}
+
+priv layer DxHelperTestApp: http.App needs { Cookies, Trace, sql.Db, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_endpoint(http.get_route("/search"), 1u32)?
+        b.add_endpoint(http.post_route("/archive"), 2u32)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_id() == 1u32 {
+            return http.Response.text(200, query_param(req, "q"))
+        }
+        let replay = query_param(req, "replay") == "1"
+        let key = req.header("idempotency-key") ?? ""
+        let outcome: WriteOutcome<str> = if replay { .Replayed(key) } else { .Created(key) }
+        write_response_status(req, outcome, 200u16)
+    }
+}
+
+test "query_param decodes query strings and handles missing keys" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder, LocalCookies, DxHelperTestApp } {
+        assert http.call_req(http.TestReq.new(.Get, "/search?q=hello")).body_text()? == "hello"
+        assert http.call_req(http.TestReq.new(.Get, "/search?other=1")).body_text()? == ""
+        assert http.call_req(http.TestReq.new(.Get, "/search")).body_text()? == ""
+        assert http.call_req(http.TestReq.new(.Get, "/search?q=hello+world")).body_text()? == "hello world"
+        assert http.call_req(http.TestReq.new(.Get, "/search?q=a%20b%2Fc")).body_text()? == "a b/c"
+        assert http.call_req(http.TestReq.new(.Get, "/search?a=1&q=two&b=3")).body_text()? == "two"
+    }
+}
+
+test "write_response_status returns explicit status on Created and Replayed" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Recorder, LocalCookies, DxHelperTestApp } {
+        let created = http.call_req(test_post_json("/archive", "", "{}", "idem-key-12345678"))
+        assert created.status == 200
+        assert created.header("Idempotency-Replayed").is_none()
+        assert created.body_text()? == "\"idem-key-12345678\""
+        let replayed = http.call_req(test_post_json("/archive?replay=1", "", "{}", "idem-key-12345678"))
+        assert replayed.status == 200
+        assert replayed.header("Idempotency-Replayed") == .Some("true")
+        assert replayed.body_text()? == "\"idem-key-12345678\""
+    }
+}
+
+test "test_get and test_post_json attach session cookie, CSRF token and idempotency key" {
+    provide { FrameworkTests } {
+        migrate()?
+        web_schema()?
+        let cookie = test_session("HelperAda")?
+        assert http.call_req(test_get("/auth/me", "")).status == 401
+        assert http.call_req(test_get("/auth/me", cookie)).status == 200
+        assert http.call_req(test_post_json("/auth/logout", cookie, "{}", "logout-key-123456")).status == 400
+        let logout = http.call_req(test_post_json("/auth/logout", cookie, "{}"))
+        assert logout.status == 204
+        assert http.call_req(test_get("/auth/me", cookie)).status == 401
+    }
 }

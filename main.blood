@@ -21,7 +21,7 @@ priv layer RainApp: http.App needs { sql.Db } {
         }
         if http.unmatched_response(req) is .Some(res) { return res }
         if req.route_id() == 0 {
-            return http.Response.html(200, http.SafeHtml.raw_trusted(index_page()))
+            return http.Response.html(200, html.Html.raw_trusted(index_page()))
         }
         if req.route_id() == 1 {
             return http.Response.text(200, contract()).with_content_type("application/json")
