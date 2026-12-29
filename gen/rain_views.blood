@@ -29,6 +29,26 @@ pub fn view_text(value: str) -> Markup {
     Markup { safe: buf.finish() }
 }
 
+/// Conditional class-list builder backed by `pkg/html`'s `html.classes` (splits whitespace & deduplicates).
+pub fn view_classes(items: [(str, bool)]) -> str {
+    html.classes(items)
+}
+
+/// Safe attribute bag backed by `pkg/html`'s `html.Attrs` (blocks `on*`/`style`/unsafe URLs).
+pub fn view_attrs() -> html.Attrs {
+    html.Attrs.new()
+}
+
+/// Parse an allowlisted URL (`http:`, `https:`, `mailto:`, `tel:`, or relative) for `{@link:Url}` bindings.
+pub fn view_url(raw: str) -> html.Url {
+    html.Url.parse(raw) ?? html.Url.invalid()
+}
+
+/// Parse a same-origin path starting with a single `/` for `{@link:Url}` bindings.
+pub fn view_local_url(raw: str) -> html.Url {
+    html.Url.parse_local(raw) ?? html.Url.invalid()
+}
+
 
 /// Query-only links preserve the current path and filters without JavaScript.
 pub fn pagination(meta: PageInfo, label: str = "Pagination") -> Markup {
@@ -494,4 +514,4 @@ priv fn append_view_signin_props(mut buf: html.Buffer, p: ViewSignin) {
 
 priv const VIEW_POLICY: str = "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; frame-src 'none'; object-src 'none'; form-action 'self'; img-src 'self' data: blob:; style-src 'self'; connect-src 'self' https: http://127.0.0.1:*; script-src 'self'; script-src-attr 'none'"
 
-priv const VIEW_VERSION: str = "010024eddbd03028cdc85c87057cec38c42753cb4347bc8472d3fe62a917d622"
+priv const VIEW_VERSION: str = "5a93ff5e844b79da05e5bb8dfa8911c2008d80ca0e0d9a8c38b37c8bbca5f382"
